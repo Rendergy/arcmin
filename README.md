@@ -1,0 +1,15 @@
+# Arcmin
+
+A cosmic desktop console for building software with AI helpers.
+
+Every project is a solar system. Open one, and a team of helpers (each a real Claude Code running on your own subscription) picks its own work and builds it planet by planet while you watch. Zoom out and the whole system glows as colored dots; zoom in to see each world being made.
+
+- **Kepler**: your guide at Mission Control. Plans new projects, answers questions, diagnoses problems.
+- **Helpers**: as many as you like, with human names, who can all see what each other is doing.
+- **Project board**: Planning, Building, Finished, with a live screenshot of each project.
+- **Stargazer**: a built-in taste picker for design choices.
+- **Image Studio**: free image generation on your own graphics card.
+
+Status: early planning. Written in Rust. See [docs/PLAN.md](docs/PLAN.md).
+
+Arcmin is an independent project, not affiliated with or endorsed by Anthropic. It uses your own Claude Code install and sign-in.
