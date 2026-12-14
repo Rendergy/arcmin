@@ -48,3 +48,18 @@ pub async fn listen<T: DeserializeOwned + 'static>(event: &str, mut f: impl FnMu
     listen_js(event, &handler).await;
     handler.forget();
 }
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"], js_name = convertFileSrc)]
+    fn convert_file_src_js(path: &str) -> String;
+}
+
+/// A web address the window can use to show a file Arcmin saved (like a project's picture).
+pub fn file_url(path: &str) -> String {
+    if available() {
+        convert_file_src_js(path)
+    } else {
+        String::new()
+    }
+}

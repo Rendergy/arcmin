@@ -1,3 +1,4 @@
+mod board;
 mod kepler;
 mod markdown;
 mod sky;
@@ -18,7 +19,7 @@ enum Page {
 
 const PAGES: [(Page, &str, bool); 4] = [
     (Page::DashboardManager, "Dashboard Manager", true),
-    (Page::Projects, "Projects", false),
+    (Page::Projects, "Projects", true),
     (Page::ImageStudio, "Image Studio", false),
     (Page::Settings, "Settings", false),
 ];
@@ -108,6 +109,7 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
             <main class="stage">
                 {move || match page.get() {
                     Page::DashboardManager => view! { <kepler::DashboardManager /> }.into_any(),
+                    Page::Projects => view! { <board::Board /> }.into_any(),
                     _ => view! { <div class="soon-page">"Coming soon"</div> }.into_any(),
                 }}
             </main>

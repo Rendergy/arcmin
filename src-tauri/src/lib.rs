@@ -1,8 +1,10 @@
 mod kepler;
 mod profiles;
+mod projects;
 
 use kepler::{Kepler, Usage};
 use profiles::{AuthState, ClaudeLink, ClaudeStatus, Profile, Profiles};
+use projects::{Kind, OpenWindow, Project, Projects, Stage};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -103,6 +105,52 @@ fn claude_sign_in(app: AppHandle, kepler: State<'_, Kepler>) -> Result<(), Strin
     profiles::claude_sign_in(&app)
 }
 
+// ---------- Projects ----------
+
+#[tauri::command]
+fn projects_list(app: AppHandle, projects: State<'_, Projects>) -> Result<Vec<Project>, String> {
+    projects.list(&app)
+}
+
+#[tauri::command]
+fn project_create(app: AppHandle, projects: State<'_, Projects>, name: String, kind: Kind) -> Result<Project, String> {
+    projects.create(&app, &name, kind)
+}
+
+#[tauri::command]
+fn project_rename(app: AppHandle, projects: State<'_, Projects>, id: String, name: String) -> Result<Vec<Project>, String> {
+    projects.rename(&app, &id, &name)
+}
+
+#[tauri::command]
+fn project_move(app: AppHandle, projects: State<'_, Projects>, id: String, stage: Stage, before: Option<String>) -> Result<Vec<Project>, String> {
+    projects.move_to(&app, &id, stage, before.as_deref())
+}
+
+#[tauri::command]
+fn project_remove(app: AppHandle, projects: State<'_, Projects>, id: String) -> Result<Vec<Project>, String> {
+    projects.remove(&app, &id)
+}
+
+// Pictures take a moment, so they run off the window's thread.
+
+#[tauri::command]
+async fn windows_open() -> Result<Vec<OpenWindow>, String> {
+    tauri::async_runtime::spawn_blocking(projects::open_windows).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn project_capture(app: AppHandle, id: String, window: u32) -> Result<Vec<Project>, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || app.state::<Projects>().capture(&app, &id, window)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn projects_refresh_shots(app: AppHandle) -> Result<Vec<Project>, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || app.state::<Projects>().refresh_shots(&app)).await.map_err(|e| e.to_string())?
+}
+
 // ---------- Small things ----------
 
 /// Open a web link in the user's browser instead of inside Arcmin's window.
@@ -120,6 +168,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Kepler::default())
         .manage(Profiles::default())
+        .manage(Projects::default())
         .invoke_handler(tauri::generate_handler![
             kepler_send,
             kepler_stop,
@@ -135,6 +184,14 @@ pub fn run() {
             claude_status,
             claude_use_shared,
             claude_sign_in,
+            projects_list,
+            project_create,
+            project_rename,
+            project_move,
+            project_remove,
+            windows_open,
+            project_capture,
+            projects_refresh_shots,
             open_link
         ])
         .run(tauri::generate_context!())
