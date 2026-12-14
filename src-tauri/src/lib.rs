@@ -34,35 +34,12 @@ fn auth_state(app: AppHandle, profiles: State<'_, Profiles>) -> Result<AuthState
 }
 
 #[tauri::command]
-fn profile_start(app: AppHandle, profiles: State<'_, Profiles>, first: String, last: String, email: String, phone: String) -> Result<Profile, String> {
-    profiles.start(&app, &first, &last, &email, &phone)
-}
-
-#[tauri::command]
-async fn code_send(app: AppHandle, id: String, via: String) -> Result<(), String> {
-    use tauri::Manager;
-    tauri::async_runtime::spawn_blocking(move || app.state::<Profiles>().send_code(&app, &id, &via))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn code_verify(app: AppHandle, id: String, code: String, remember: bool) -> Result<Profile, String> {
-    use tauri::Manager;
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let profile = app.state::<Profiles>().verify_code(&app, &id, &code, remember)?;
-        app.state::<Kepler>().reset();
-        Ok(profile)
-    });
-    result.await.map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-fn code_skip(app: AppHandle, profiles: State<'_, Profiles>, kepler: State<'_, Kepler>, id: String, remember: bool) -> Result<Profile, String> {
-    let profile = profiles.skip_code(&app, &id, remember)?;
+fn profile_start(app: AppHandle, profiles: State<'_, Profiles>, kepler: State<'_, Kepler>, first: String, last: String, email: String, phone: String, remember: bool) -> Result<Profile, String> {
+    let profile = profiles.start(&app, &first, &last, &email, &phone, remember)?;
     kepler.reset();
     Ok(profile)
 }
+
 
 #[tauri::command]
 async fn profile_continue(app: AppHandle, id: String) -> Result<Profile, String> {
@@ -175,9 +152,6 @@ pub fn run() {
             usage_now,
             auth_state,
             profile_start,
-            code_send,
-            code_verify,
-            code_skip,
             profile_continue,
             sign_out,
             profile_forget,

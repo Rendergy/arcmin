@@ -1,10 +1,7 @@
 //! Profiles: the people who use Arcmin on this computer.
 //!
-//! Each profile has a name, email and phone number, and proves the email with a one-time code
-//! the first time it signs in on this computer (and every time, unless "remember me" is on).
-//! Codes are sent by Arcmin's account service (Supabase); the service's public key is set at
-//! build time from `service.json`. A remembered sign-in is kept in the system's own secure
-//! storage (Windows Credential Manager, the macOS Keychain), never in a plain file.
+//! Each profile has a name, email and phone number. A remembered profile shows on the welcome
+//! screen for one-click sign-in. There's no account check for now: profiles live on this computer.
 //!
 //! Each profile can also have its own Claude sign-in, in its own folder, so switching profiles
 //! switches whose Claude plan is used. Claude Code runs its own sign-in page for that, so Arcmin
@@ -13,13 +10,11 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
-
-const KEYRING_SERVICE: &str = "Arcmin";
 
 /// Whose Claude this profile uses.
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Default, Debug)]
@@ -42,9 +37,6 @@ pub struct Profile {
     pub email: String,
     pub phone: String,
     pub created: u64,
-    /// Has this profile proved its email on this computer?
-    #[serde(default)]
-    pub verified: bool,
     /// Show this profile on the welcome screen for one-click sign-in.
     #[serde(default)]
     pub remember: bool,
@@ -75,10 +67,6 @@ pub struct AuthState {
     /// Remembered profiles, for one-click sign-in.
     pub remembered: Vec<Profile>,
     pub current: Option<Profile>,
-    /// Can Arcmin send codes? False until the account service is set up.
-    pub codes_ready: bool,
-    /// A developer build, which may skip the code while the service isn't set up.
-    pub dev: bool,
 }
 
 #[derive(Serialize)]
@@ -106,50 +94,6 @@ pub fn profile_dir(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("profiles").join(id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
-}
-
-fn supabase() -> Option<(&'static str, &'static str)> {
-    let url = option_env!("ARCMIN_SUPABASE_URL")?.trim_end_matches('/');
-    let key = option_env!("ARCMIN_SUPABASE_KEY")?;
-    (!url.is_empty() && !key.is_empty()).then_some((url, key))
-}
-
-/// Call the account service. Its error messages are turned into plain words.
-fn service(path: &str, body: Value) -> Result<Value, String> {
-    let (url, key) = supabase().ok_or("Sign-in codes aren't set up in this copy of Arcmin yet.")?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(20)))
-        .build()
-        .into();
-    let mut response = agent
-        .post(format!("{url}{path}"))
-        .header("apikey", key)
-        .send_json(body)
-        .map_err(|_| "Couldn't reach Arcmin's sign-in service. Check your internet connection and try again.".to_string())?;
-    let status = response.status().as_u16();
-    let value: Value = response.body_mut().read_json().unwrap_or(Value::Null);
-    if status < 400 {
-        return Ok(value);
-    }
-    let code = value["error_code"].as_str().unwrap_or_default();
-    let message = value["msg"]
-        .as_str()
-        .or(value["error_description"].as_str())
-        .or(value["message"].as_str())
-        .unwrap_or_default()
-        .to_lowercase();
-    Err(if status == 429 || code.contains("rate_limit") || message.contains("rate limit") {
-        "That's a lot of codes in a row. Wait a minute, then try again.".into()
-    } else if code == "otp_expired" || message.contains("expired") || message.contains("invalid") {
-        "That code didn't work. Check it, or send a new one.".into()
-    } else {
-        "Arcmin's sign-in service said no. Try again in a moment.".into()
-    })
-}
-
-fn keyring_entry(id: &str) -> Option<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, id).ok()
 }
 
 fn clean_phone(phone: &str) -> Option<String> {
@@ -215,12 +159,12 @@ impl Profiles {
 
     pub fn state(&self, app: &AppHandle) -> Result<AuthState, String> {
         let current = self.current(app);
-        let remembered = self.with(app, |s| s.store.profiles.iter().filter(|p| p.remember && p.verified).cloned().collect())?;
-        Ok(AuthState { remembered, current, codes_ready: supabase().is_some(), dev: cfg!(debug_assertions) })
+        let remembered = self.with(app, |s| s.store.profiles.iter().filter(|p| p.remember).cloned().collect())?;
+        Ok(AuthState { remembered, current })
     }
 
-    /// Start signing in: find this person's profile by email, or make a new one.
-    pub fn start(&self, app: &AppHandle, first: &str, last: &str, email: &str, phone: &str) -> Result<Profile, String> {
+    /// Sign in: find this person's profile by email, or make a new one.
+    pub fn start(&self, app: &AppHandle, first: &str, last: &str, email: &str, phone: &str, remember: bool) -> Result<Profile, String> {
         let (first, last, email) = (first.trim(), last.trim(), email.trim().to_lowercase());
         if first.is_empty() || last.is_empty() {
             return Err("Please add your first and last name.".into());
@@ -235,6 +179,7 @@ impl Profiles {
                     p.first = first.to_string();
                     p.last = last.to_string();
                     p.phone = phone.clone();
+                    p.remember = remember;
                     p.clone()
                 }
                 None => {
@@ -245,8 +190,7 @@ impl Profiles {
                         email: email.clone(),
                         phone: phone.clone(),
                         created: now(),
-                        verified: false,
-                        remember: false,
+                        remember,
                         claude: ClaudeLink::None,
                     };
                     s.store.profiles.push(p.clone());
@@ -254,93 +198,16 @@ impl Profiles {
                 }
             };
             Self::save(app, s)?;
+            s.current = Some(profile.id.clone());
             Ok(profile)
         })?
     }
 
-    /// Send a one-time code. Email works now; text messages come later.
-    pub fn send_code(&self, app: &AppHandle, id: &str, via: &str) -> Result<(), String> {
-        let profile = self.get(app, id)?;
-        match via {
-            "email" => service(
-                "/auth/v1/otp",
-                json!({
-                    "email": profile.email,
-                    "create_user": true,
-                    "data": { "first_name": profile.first, "last_name": profile.last, "phone": profile.phone },
-                }),
-            )
-            .map(|_| ()),
-            _ => Err("Text message codes are coming soon. Use email for now.".into()),
-        }
-    }
-
-    /// Check a code. On success the profile is signed in, and remembered if asked.
-    pub fn verify_code(&self, app: &AppHandle, id: &str, code: &str, remember: bool) -> Result<Profile, String> {
-        let profile = self.get(app, id)?;
-        let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
-        if code.len() < 6 {
-            return Err("The code is 6 or more numbers. Check your email for it.".into());
-        }
-        let session = service("/auth/v1/verify", json!({ "type": "email", "email": profile.email, "token": code }))?;
-        self.finish_sign_in(app, id, remember, session["refresh_token"].as_str())
-    }
-
-    /// Developer builds only, while the account service isn't set up yet.
-    pub fn skip_code(&self, app: &AppHandle, id: &str, remember: bool) -> Result<Profile, String> {
-        if !cfg!(debug_assertions) || supabase().is_some() {
-            return Err("Please use the code from your email.".into());
-        }
-        self.finish_sign_in(app, id, remember, None)
-    }
-
-    fn finish_sign_in(&self, app: &AppHandle, id: &str, remember: bool, refresh: Option<&str>) -> Result<Profile, String> {
-        if let Some(entry) = keyring_entry(id) {
-            match (remember, refresh) {
-                (true, Some(token)) => {
-                    let _ = entry.set_password(token);
-                }
-                (false, _) => {
-                    let _ = entry.delete_credential();
-                }
-                _ => {}
-            }
-        }
-        let profile = self.update(app, id, |p| {
-            p.verified = true;
-            p.remember = remember;
-        })?;
-        self.with(app, |s| s.current = Some(id.to_string()))?;
-        Ok(profile)
-    }
-
-    /// One-click sign-in for a remembered profile. If the service says the saved sign-in has
-    /// ended, a new code is needed. Without internet, the remembered sign-in still works.
+    /// One-click sign-in for a remembered profile.
     pub fn continue_as(&self, app: &AppHandle, id: &str) -> Result<Profile, String> {
         let profile = self.get(app, id)?;
-        if !(profile.remember && profile.verified) {
-            return Err("Please sign in with a code first.".into());
-        }
-        if supabase().is_some() {
-            let entry = keyring_entry(id).ok_or("Couldn't open this computer's secure storage.")?;
-            let saved = entry.get_password().ok();
-            let refreshed = match saved {
-                Some(token) => service("/auth/v1/token?grant_type=refresh_token", json!({ "refresh_token": token })),
-                None => Err("expired".into()),
-            };
-            match refreshed {
-                Ok(session) => {
-                    if let Some(token) = session["refresh_token"].as_str() {
-                        let _ = entry.set_password(token);
-                    }
-                }
-                Err(e) if e.starts_with("Couldn't reach") => {}
-                Err(_) => {
-                    let _ = entry.delete_credential();
-                    self.update(app, id, |p| p.remember = false)?;
-                    return Err("It's been a while, so please sign in with a new code.".into());
-                }
-            }
+        if !profile.remember {
+            return Err("Please sign in with your details.".into());
         }
         self.with(app, |s| s.current = Some(id.to_string()))?;
         Ok(profile)
@@ -350,11 +217,8 @@ impl Profiles {
         self.with(app, |s| s.current = None)
     }
 
-    /// Take a profile off the welcome screen. Its next sign-in needs a code.
+    /// Take a profile off the welcome screen.
     pub fn forget(&self, app: &AppHandle, id: &str) -> Result<(), String> {
-        if let Some(entry) = keyring_entry(id) {
-            let _ = entry.delete_credential();
-        }
         self.update(app, id, |p| p.remember = false).map(|_| ())
     }
 

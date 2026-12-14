@@ -122,7 +122,6 @@ button {
   height: 100%;
 }
 
-
 /* The nebula that follows the mouse. Each cloud is two soft, lumpy shapes turning slowly, so it
    reads as drifting gas rather than a spotlight. It glows brighter while the mouse moves. */
 .aurora-layer {
@@ -994,8 +993,7 @@ button {
   grid-column: 1 / -1;
 }
 
-.field input,
-.code-input {
+.field input {
   font: inherit;
   font-size: 16px;
   color: var(--ink);
@@ -1007,23 +1005,13 @@ button {
   transition: border-color 0.3s var(--ease), box-shadow 0.3s var(--ease);
 }
 
-.field input:focus,
-.code-input:focus {
+.field input:focus {
   border-color: rgba(45, 226, 192, 0.6);
   box-shadow: 0 0 0 4px rgba(45, 226, 192, 0.1);
 }
 
 .field input::placeholder {
   color: var(--ink-faint);
-}
-
-.code-input {
-  width: 260px;
-  text-align: center;
-  font-size: 30px;
-  letter-spacing: 0.4em;
-  font-variant-numeric: tabular-nums;
-  padding: 14px 10px 14px 22px;
 }
 
 .primary {
@@ -1094,37 +1082,6 @@ button {
 .method-icon::after {
   content: "";
   position: absolute;
-}
-
-.method-icon.email::before {
-  inset: 12px 9px;
-  border: 2px solid var(--ink);
-  border-radius: 3px;
-}
-
-.method-icon.email::after {
-  left: 11px;
-  top: 11px;
-  width: 13px;
-  height: 13px;
-  border: solid var(--ink);
-  border-width: 0 2px 2px 0;
-  transform: translate(2px, -2px) rotate(45deg) scale(0.9);
-}
-
-.method-icon.phone::before {
-  inset: 8px 13px;
-  border: 2px solid var(--ink);
-  border-radius: 4px;
-}
-
-.method-icon.phone::after {
-  left: 18px;
-  bottom: 11px;
-  width: 4px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--ink);
 }
 
 .method-icon.planet::before {
@@ -1302,15 +1259,6 @@ button {
   gap: 14px;
   align-items: center;
   justify-content: center;
-}
-
-.dev-note {
-  font-size: 13px;
-  color: var(--ink-faint);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: center;
 }
 
 .problem-line {

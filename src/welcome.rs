@@ -1,5 +1,5 @@
 //! Signing in: a greeting that fits the time of day (and a joke), one-click sign-in for
-//! remembered profiles, a one-time code the first time, and connecting the profile's Claude.
+//! remembered profiles, and connecting the profile's Claude.
 
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -29,8 +29,6 @@ impl Profile {
 pub struct AuthState {
     pub remembered: Vec<Profile>,
     pub current: Option<Profile>,
-    pub codes_ready: bool,
-    pub dev: bool,
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -44,8 +42,6 @@ struct ClaudeStatus {
 enum Step {
     Pick,
     Details,
-    /// Choose how to get the code, then type it in.
-    Code { profile: Profile, sent: bool },
     Claude { profile: Profile },
 }
 
@@ -127,30 +123,12 @@ struct StartArgs {
     last: String,
     email: String,
     phone: String,
+    remember: bool,
 }
 
 #[derive(Serialize)]
 struct IdArgs {
     id: String,
-}
-
-#[derive(Serialize)]
-struct SendArgs {
-    id: String,
-    via: String,
-}
-
-#[derive(Serialize)]
-struct VerifyArgs {
-    id: String,
-    code: String,
-    remember: bool,
-}
-
-#[derive(Serialize)]
-struct SkipArgs {
-    id: String,
-    remember: bool,
 }
 
 #[derive(Serialize)]
@@ -166,14 +144,11 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
 
     let remembered = RwSignal::new(state.remembered.clone());
     let step = RwSignal::new(if state.remembered.is_empty() { Step::Details } else { Step::Pick });
-    let codes_ready = state.codes_ready;
-    let dev = state.dev;
 
     let first = RwSignal::new(String::new());
     let last = RwSignal::new(String::new());
     let email = RwSignal::new(String::new());
     let phone = RwSignal::new(String::new());
-    let code = RwSignal::new(String::new());
     let remember = RwSignal::new(true);
     let working = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
@@ -187,12 +162,12 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
             return typed.trim().to_string();
         }
         match step.get() {
-            Step::Code { profile, .. } | Step::Claude { profile } => profile.first,
+            Step::Claude { profile } => profile.first,
             _ => remembered.with(|r| if r.len() == 1 { r[0].first.clone() } else { "stargazer".into() }),
         }
     };
 
-    // After the code, connect Claude unless this profile already has.
+    // After signing in, connect Claude unless this profile already has.
     let after_sign_in = move |profile: Profile| {
         if profile.claude == "none" {
             step.set(Step::Claude { profile });
@@ -231,16 +206,7 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
         leptos::task::spawn_local(async move {
             match tauri::call::<_, Profile>("profile_continue", &IdArgs { id: profile.id.clone() }).await {
                 Ok(p) => after_sign_in(p),
-                Err(e) => {
-                    // The saved sign-in ended: go straight to a new code.
-                    remembered.update(|r| r.retain(|x| x.id != profile.id));
-                    first.set(profile.first.clone());
-                    last.set(profile.last.clone());
-                    email.set(profile.email.clone());
-                    phone.set(profile.phone.clone());
-                    problem.set(Some(e));
-                    step.set(Step::Code { profile, sent: false });
-                }
+                Err(e) => problem.set(Some(e)),
             }
             working.set(false);
         });
@@ -260,47 +226,10 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
         ev.prevent_default();
         working.set(true);
         problem.set(None);
-        let args = StartArgs { first: first.get_untracked(), last: last.get_untracked(), email: email.get_untracked(), phone: phone.get_untracked() };
+        let args = StartArgs { first: first.get_untracked(), last: last.get_untracked(), email: email.get_untracked(), phone: phone.get_untracked(), remember: remember.get_untracked() };
         leptos::task::spawn_local(async move {
             match tauri::call::<_, Profile>("profile_start", &args).await {
-                Ok(profile) => step.set(Step::Code { profile, sent: false }),
-                Err(e) => problem.set(Some(e)),
-            }
-            working.set(false);
-        });
-    };
-
-    let send_code = move |profile: Profile| {
-        working.set(true);
-        problem.set(None);
-        code.set(String::new());
-        leptos::task::spawn_local(async move {
-            match tauri::call::<_, ()>("code_send", &SendArgs { id: profile.id.clone(), via: "email".into() }).await {
-                Ok(()) => step.set(Step::Code { profile, sent: true }),
-                Err(e) => problem.set(Some(e)),
-            }
-            working.set(false);
-        });
-    };
-
-    let verify = move |profile: Profile| {
-        working.set(true);
-        problem.set(None);
-        let args = VerifyArgs { id: profile.id, code: code.get_untracked(), remember: remember.get_untracked() };
-        leptos::task::spawn_local(async move {
-            match tauri::call::<_, Profile>("code_verify", &args).await {
-                Ok(p) => after_sign_in(p),
-                Err(e) => problem.set(Some(e)),
-            }
-            working.set(false);
-        });
-    };
-
-    let skip = move |profile: Profile| {
-        working.set(true);
-        leptos::task::spawn_local(async move {
-            match tauri::call::<_, Profile>("code_skip", &SkipArgs { id: profile.id, remember: remember.get_untracked() }).await {
-                Ok(p) => after_sign_in(p),
+                Ok(profile) => after_sign_in(profile),
                 Err(e) => problem.set(Some(e)),
             }
             working.set(false);
@@ -400,6 +329,7 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
                         <input type="tel" autocomplete="tel" required placeholder="(555) 123-4567" prop:value=move || phone.get() on:input:target=move |ev| phone.set(ev.target().value()) />
                     </label>
                 </div>
+                <RememberToggle remember=remember />
                 <button class="primary" type="submit" disabled=move || working.get()>"Continue"</button>
                 <Show when=move || !remembered.with(|r| r.is_empty())>
                     <button class="link-button" type="button" on:click=move |_| step.set(Step::Pick)>"Back"</button>
@@ -407,72 +337,6 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
             </form>
         }
         .into_any(),
-
-        Step::Code { profile, sent: false } => {
-            let p_email = profile.clone();
-            let p_skip = profile.clone();
-            view! {
-                <div class="step">
-                    <p class="step-title">"First, a quick check that it's you."</p>
-                    <p class="step-note">"Where should we send your one-time code?"</p>
-                    <div class="methods">
-                        <button class="choice method" disabled=move || working.get() on:click=move |_| send_code(p_email.clone())>
-                            <span class="method-icon email"></span>
-                            <span class="choice-text">
-                                <span class="choice-label">"Email me a code"</span>
-                                <span class="choice-detail">{profile.email.clone()}</span>
-                            </span>
-                        </button>
-                        <button class="choice method" disabled=true>
-                            <span class="method-icon phone"></span>
-                            <span class="choice-text">
-                                <span class="choice-label">"Text me a code"</span>
-                                <span class="choice-detail">{profile.phone.clone()} " \u{b7} coming soon"</span>
-                            </span>
-                        </button>
-                    </div>
-                    <Show when=move || !codes_ready && dev>
-                        <div class="dev-note">
-                            "Codes aren't set up in this build yet."
-                            <button class="link-button" on:click={
-                                let p = p_skip.clone();
-                                move |_| skip(p.clone())
-                            }>"Skip for now (developer build)"</button>
-                        </div>
-                    </Show>
-                </div>
-            }
-            .into_any()
-        }
-
-        Step::Code { profile, sent: true } => {
-            let p_verify = profile.clone();
-            let p_again = profile.clone();
-            view! {
-                <form class="step" on:submit=move |ev: web_sys::SubmitEvent| {
-                    ev.prevent_default();
-                    verify(p_verify.clone());
-                }>
-                    <p class="step-title">"Check your email."</p>
-                    <p class="step-note">"We sent a code to " <b>{profile.email.clone()}</b> "."</p>
-                    <input
-                        class="code-input"
-                        inputmode="numeric"
-                        autocomplete="one-time-code"
-                        maxlength="10"
-                        placeholder="\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}"
-                        prop:value=move || code.get()
-                        on:input:target=move |ev| code.set(ev.target().value().chars().filter(|c| c.is_ascii_digit()).collect())
-                    />
-                    <RememberToggle remember=remember />
-                    <button class="primary" type="submit" disabled=move || working.get() || code.with(|c| c.len() < 6)>"Sign in"</button>
-                    <button class="link-button" type="button" disabled=move || working.get() on:click=move |_| send_code(p_again.clone())>
-                        "Send a new code"
-                    </button>
-                </form>
-            }
-            .into_any()
-        }
 
         Step::Claude { profile } => {
             let first_name = profile.first.clone();
