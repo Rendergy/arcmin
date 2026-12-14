@@ -33,6 +33,29 @@ pub enum Stage {
     Finished,
 }
 
+/// How much helpers may do without asking first.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Trust {
+    /// Ask before every change and command (Claude Code's "default" mode).
+    #[default]
+    Ask,
+    /// Change files freely, ask before commands ("acceptEdits").
+    Edits,
+    /// Claude Code decides what is safe and asks only about risky steps ("auto").
+    Auto,
+}
+
+impl Trust {
+    pub fn mode(self) -> &'static str {
+        match self {
+            Trust::Ask => "default",
+            Trust::Edits => "acceptEdits",
+            Trust::Auto => "auto",
+        }
+    }
+}
+
 /// Which window a project's picture comes from.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct WindowHint {
@@ -57,6 +80,11 @@ pub struct Project {
     pub shot_at: Option<u64>,
     #[serde(default)]
     pub window: Option<WindowHint>,
+    /// The folder the project's files live in, once chosen.
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub trust: Trust,
 }
 
 /// An open window the user can take a picture of.
@@ -140,6 +168,8 @@ impl Projects {
                 shot: None,
                 shot_at: None,
                 window: None,
+                folder: None,
+                trust: Trust::Ask,
             };
             list.insert(0, project.clone());
             Ok(project)
@@ -171,6 +201,27 @@ impl Projects {
                 .unwrap_or_else(|| list.iter().rposition(|p| p.stage == stage).map(|i| i + 1).unwrap_or(list.len()));
             list.insert(index, project);
             Ok(list.clone())
+        })
+    }
+
+    pub fn get(&self, app: &AppHandle, id: &str) -> Result<Project, String> {
+        self.list(app)?.into_iter().find(|p| p.id == id).ok_or_else(|| "That project is gone.".to_string())
+    }
+
+    pub fn set_folder(&self, app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<Project, String> {
+        self.edit(app, |list| {
+            let p = list.iter_mut().find(|p| p.id == id).ok_or("That project is gone.")?;
+            p.folder = Some(folder.to_string_lossy().into_owned());
+            p.updated = now();
+            Ok(p.clone())
+        })
+    }
+
+    pub fn set_trust(&self, app: &AppHandle, id: &str, trust: Trust) -> Result<Project, String> {
+        self.edit(app, |list| {
+            let p = list.iter_mut().find(|p| p.id == id).ok_or("That project is gone.")?;
+            p.trust = trust;
+            Ok(p.clone())
         })
     }
 
@@ -297,4 +348,29 @@ pub fn open_windows() -> Result<Vec<OpenWindow>, String> {
         }
     }
     Ok(out)
+}
+
+/// A new, empty folder for a project, in Documents/Arcmin Projects, named after it.
+pub fn new_folder(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .document_dir()
+        .map_err(|_| "Couldn't find your Documents folder.".to_string())?
+        .join("Arcmin Projects");
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let clean = if clean.is_empty() { "New project".to_string() } else { clean };
+    let mut folder = base.join(&clean);
+    let mut n = 2;
+    while folder.exists() {
+        folder = base.join(format!("{clean} {n}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&folder).map_err(|_| "Couldn't make the project's folder.".to_string())?;
+    Ok(folder)
 }

@@ -83,8 +83,7 @@ pub fn DashboardManager() -> impl IntoView {
         }
     };
 
-    leptos::task::spawn_local(async move {
-        tauri::listen::<Incoming>("kepler", move |msg| match msg {
+    tauri::listen_here::<Incoming>("kepler", move |msg| match msg {
             Incoming::Ready => {}
             Incoming::TextStart => {
                 if live_reply().is_none() {
@@ -124,8 +123,6 @@ pub fn DashboardManager() -> impl IntoView {
                 settle();
                 busy.set(false);
             }
-        })
-        .await;
     });
 
     // Keep the newest message in view.
@@ -304,14 +301,14 @@ pub fn DashboardManager() -> impl IntoView {
 
 /// One answer Kepler offers.
 #[derive(Clone, PartialEq)]
-struct Choice {
-    label: String,
-    detail: Option<String>,
+pub(crate) struct Choice {
+    pub label: String,
+    pub detail: Option<String>,
 }
 
 /// Split a reply into the text to show and the answers to click, from its `<choices>` block.
 /// While the block is still being written, it is hidden instead of shown as raw text.
-fn split_choices(text: &str) -> (String, Option<(bool, Vec<Choice>)>) {
+pub(crate) fn split_choices(text: &str) -> (String, Option<(bool, Vec<Choice>)>) {
     let start = match text.find("<choices") {
         Some(i) => i,
         None => {
@@ -359,7 +356,7 @@ fn join_answers(labels: Vec<String>) -> String {
 /// Answers to a question as big buttons: one click answers. With `multi`, pick several and send.
 /// Typing an answer instead is always offered. Once answered, the buttons stay as a faded record.
 #[component]
-fn ChoiceBar(
+pub(crate) fn ChoiceBar(
     multi: bool,
     options: Vec<Choice>,
     #[prop(into)] active: Signal<bool>,

@@ -7,14 +7,19 @@ use serde::{Deserialize, Serialize};
 use crate::tauri;
 
 #[derive(Deserialize, Clone, PartialEq)]
-struct Project {
-    id: String,
-    name: String,
-    kind: String,
-    stage: String,
-    hue: u16,
-    shot: Option<String>,
-    shot_at: Option<u64>,
+pub(crate) struct Project {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub stage: String,
+    pub hue: u16,
+    pub shot: Option<String>,
+    pub shot_at: Option<u64>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// "ask", "edits" or "auto".
+    #[serde(default)]
+    pub trust: String,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -33,7 +38,7 @@ const KINDS: [(&str, &str, &str); 4] = [
     ("mix", "Mix", "A bit of everything"),
 ];
 
-fn kind_label(kind: &str) -> &'static str {
+pub(crate) fn kind_label(kind: &str) -> &'static str {
     KINDS.iter().find(|k| k.0 == kind).map(|k| k.1).unwrap_or("Project")
 }
 
@@ -77,6 +82,8 @@ pub fn Board() -> impl IntoView {
     let creating = RwSignal::new(false);
     let picturing = RwSignal::new(None::<Project>);
     let problem = RwSignal::new(None::<String>);
+    // The project that's open, if any.
+    let opened = RwSignal::new(None::<String>);
 
     leptos::task::spawn_local(async move {
         match tauri::call::<_, Vec<Project>>("projects_list", &()).await {
@@ -165,6 +172,7 @@ pub fn Board() -> impl IntoView {
                             projects=projects
                             picturing=picturing
                             problem=problem
+                            opened=opened
                         />
                     </For>
                     <Show when=move || loaded.get() && count() == 0>
@@ -181,7 +189,26 @@ pub fn Board() -> impl IntoView {
         }
     };
 
+    let open_project = move || {
+        let id = opened.get()?;
+        let project = projects.with_untracked(|l| l.iter().find(|p| p.id == id).cloned())?;
+        Some(view! {
+            <crate::project::ProjectView
+                project=project
+                on_back=Callback::new(move |_: ()| opened.set(None))
+                on_change=Callback::new(move |p: Project| {
+                    projects.update(|l| {
+                        if let Some(x) = l.iter_mut().find(|x| x.id == p.id) {
+                            *x = p;
+                        }
+                    });
+                })
+            />
+        })
+    };
+
     view! {
+        <Show when=move || opened.get().is_none() fallback=open_project>
         <section class="board">
             <header class="board-head">
                 <div>
@@ -201,7 +228,9 @@ pub fn Board() -> impl IntoView {
                     on_close=Callback::new(move |_: ()| creating.set(false))
                     on_created=Callback::new(move |p: Project| {
                         creating.set(false);
+                        let id = p.id.clone();
                         projects.update(|l| l.insert(0, p));
+                        opened.set(Some(id));
                     })
                 />
             </Show>
@@ -216,6 +245,7 @@ pub fn Board() -> impl IntoView {
                 />
             })}
         </section>
+        </Show>
     }
 }
 
@@ -227,6 +257,7 @@ fn Card(
     projects: RwSignal<Vec<Project>>,
     picturing: RwSignal<Option<Project>>,
     problem: RwSignal<Option<String>>,
+    opened: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let id = StoredValue::new(project.id.clone());
     let confirm_remove = RwSignal::new(false);
@@ -275,6 +306,17 @@ fn Card(
                 dragging.set(Some(id.get_value()));
             }
             on:dragend=move |_| dragging.set(None)
+            on:click=move |ev: web_sys::MouseEvent| {
+                // Clicks on the card's own buttons and boxes don't open it.
+                let inside_control = ev
+                    .target()
+                    .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+                    .and_then(|el| el.closest(".card-tools, .card-confirm, input, button").ok().flatten())
+                    .is_some();
+                if !inside_control && !renaming.get_untracked() && !confirm_remove.get_untracked() {
+                    opened.set(Some(id.get_value()));
+                }
+            }
         >
             {match picture {
                 Some(src) => view! { <img class="card-picture" src=src alt="" draggable="false" /> }.into_any(),

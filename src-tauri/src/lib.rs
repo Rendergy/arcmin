@@ -1,10 +1,12 @@
+mod helpers;
 mod kepler;
 mod profiles;
 mod projects;
 
+use helpers::{Chat, Helper, HelperView, Helpers};
 use kepler::{Kepler, Usage};
 use profiles::{AuthState, ClaudeLink, ClaudeStatus, Profile, Profiles};
-use projects::{Kind, OpenWindow, Project, Projects, Stage};
+use projects::{Kind, OpenWindow, Project, Projects, Stage, Trust};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -53,8 +55,9 @@ async fn profile_continue(app: AppHandle, id: String) -> Result<Profile, String>
 }
 
 #[tauri::command]
-fn sign_out(app: AppHandle, profiles: State<'_, Profiles>, kepler: State<'_, Kepler>) -> Result<(), String> {
+fn sign_out(app: AppHandle, profiles: State<'_, Profiles>, kepler: State<'_, Kepler>, helpers: State<'_, Helpers>) -> Result<(), String> {
     kepler.reset();
+    helpers.stop_all();
     profiles.sign_out(&app)
 }
 
@@ -128,6 +131,82 @@ async fn projects_refresh_shots(app: AppHandle) -> Result<Vec<Project>, String> 
     tauri::async_runtime::spawn_blocking(move || app.state::<Projects>().refresh_shots(&app)).await.map_err(|e| e.to_string())?
 }
 
+// ---------- Inside a project ----------
+
+/// Give a project a folder: a new one in Documents/Arcmin Projects, or one the user picks.
+#[tauri::command]
+async fn project_folder(app: AppHandle, id: String, pick: bool) -> Result<Option<Project>, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let projects = app.state::<Projects>();
+        let project = projects.get(&app, &id)?;
+        let folder = if pick {
+            use tauri_plugin_dialog::DialogExt;
+            let Some(chosen) = app.dialog().file().set_title("Pick your project's folder").blocking_pick_folder() else {
+                return Ok(None);
+            };
+            chosen.into_path().map_err(|_| "Couldn't open that folder.".to_string())?
+        } else {
+            projects::new_folder(&app, &project.name)?
+        };
+        projects.set_folder(&app, &id, &folder).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn project_trust(app: AppHandle, projects: State<'_, Projects>, helpers: State<'_, Helpers>, id: String, trust: Trust) -> Result<Project, String> {
+    let project = projects.set_trust(&app, &id, trust)?;
+    helpers.set_mode(&id, trust.mode());
+    Ok(project)
+}
+
+/// Show the project's folder in the file explorer.
+#[tauri::command]
+fn project_show_folder(app: AppHandle, projects: State<'_, Projects>, id: String) -> Result<(), String> {
+    let folder = projects.get(&app, &id)?.folder.ok_or("This project has no folder yet.")?;
+    app.opener().open_path(folder, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn helpers_list(app: AppHandle, helpers: State<'_, Helpers>, project: String) -> Result<Vec<HelperView>, String> {
+    helpers.list(&app, &project)
+}
+
+#[tauri::command]
+fn helper_add(app: AppHandle, helpers: State<'_, Helpers>, project: String) -> Result<Helper, String> {
+    helpers.add(&app, &project)
+}
+
+#[tauri::command]
+fn helper_remove(app: AppHandle, helpers: State<'_, Helpers>, project: String, helper: String) -> Result<(), String> {
+    helpers.remove(&app, &project, &helper)
+}
+
+#[tauri::command]
+fn helper_chat(app: AppHandle, helpers: State<'_, Helpers>, project: String, helper: String) -> Result<Chat, String> {
+    helpers.chat(&app, &project, &helper)
+}
+
+#[tauri::command]
+async fn helper_send(app: AppHandle, project: String, helper: String, text: String) -> Result<(), String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || app.state::<Helpers>().send(&app, &project, &helper, &text))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn helper_answer(app: AppHandle, helpers: State<'_, Helpers>, project: String, helper: String, request: String, allow: bool, always: bool) -> Result<(), String> {
+    helpers.answer(&app, &project, &helper, &request, allow, always)
+}
+
+#[tauri::command]
+fn helper_stop(app: AppHandle, helpers: State<'_, Helpers>, project: String, helper: String) {
+    helpers.stop(&app, &project, &helper);
+}
+
 // ---------- Small things ----------
 
 /// Open a web link in the user's browser instead of inside Arcmin's window.
@@ -143,9 +222,11 @@ fn open_link(app: AppHandle, url: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Kepler::default())
         .manage(Profiles::default())
         .manage(Projects::default())
+        .manage(Helpers::default())
         .invoke_handler(tauri::generate_handler![
             kepler_send,
             kepler_stop,
@@ -166,6 +247,16 @@ pub fn run() {
             windows_open,
             project_capture,
             projects_refresh_shots,
+            project_folder,
+            project_trust,
+            project_show_folder,
+            helpers_list,
+            helper_add,
+            helper_remove,
+            helper_chat,
+            helper_send,
+            helper_answer,
+            helper_stop,
             open_link
         ])
         .run(tauri::generate_context!())

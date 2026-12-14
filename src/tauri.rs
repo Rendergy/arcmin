@@ -63,3 +63,22 @@ pub fn file_url(path: &str) -> String {
         String::new()
     }
 }
+
+/// Like `listen`, but only while the component that calls it is on screen: after it closes,
+/// events are ignored, so they never touch signals that are gone. Call it while building the
+/// component (not from inside a task).
+pub fn listen_here<T: DeserializeOwned + 'static>(event: &'static str, mut f: impl FnMut(T) + 'static) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let alive = Arc::new(AtomicBool::new(true));
+    let flag = alive.clone();
+    leptos::prelude::on_cleanup(move || flag.store(false, Ordering::Relaxed));
+    leptos::task::spawn_local(async move {
+        listen(event, move |v: T| {
+            if alive.load(Ordering::Relaxed) {
+                f(v)
+            }
+        })
+        .await;
+    });
+}

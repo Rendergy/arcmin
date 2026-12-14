@@ -1,6 +1,7 @@
 mod board;
 mod kepler;
 mod markdown;
+mod project;
 mod sky;
 mod tauri;
 mod usage;

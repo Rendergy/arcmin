@@ -140,23 +140,35 @@ pub fn claude_program() -> PathBuf {
     PathBuf::from("claude")
 }
 
+/// Claude Code, set up for the signed-in profile (its own Claude sign-in, if it has one), in its
+/// streaming mode, with no console window.
+pub fn claude_command(app: &AppHandle) -> Result<Command, String> {
+    let profile = app.state::<Profiles>().current(app).ok_or("Please sign in first.")?;
+    let mut cmd = Command::new(claude_program());
+    if let Some(claude) = profiles::claude_dir(app, &profile) {
+        cmd.env("CLAUDE_CONFIG_DIR", claude);
+    }
+    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    profiles::no_window(&mut cmd);
+    Ok(cmd)
+}
+
+/// The message Arcmin couldn't start Claude Code with.
+pub fn start_problem(e: std::io::Error) -> String {
+    format!(
+        "Couldn't start Claude Code ({e}). Arcmin needs Claude Code installed and signed in: \
+         install it from claude.com/claude-code, then run `claude` once to sign in."
+    )
+}
+
 fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     let profile = app.state::<Profiles>().current(app).ok_or("Please sign in first.")?;
     let dir = profiles::profile_dir(app, &profile.id)?.join("kepler");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    let mut cmd = Command::new(claude_program());
-    if let Some(claude) = profiles::claude_dir(app, &profile) {
-        cmd.env("CLAUDE_CONFIG_DIR", claude);
-    }
+    let mut cmd = claude_command(app)?;
     cmd.args([
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
         "--permission-mode",
         "plan",
         "--append-system-prompt",
@@ -167,23 +179,8 @@ fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     if let Some(session) = &inner.session {
         cmd.args(["--resume", session]);
     }
-    cmd.current_dir(&dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd.spawn().map_err(|e| {
-        format!(
-            "Couldn't start Claude Code ({e}). Arcmin needs Claude Code installed and signed in: \
-             install it from claude.com/claude-code, then run `claude` once to sign in."
-        )
-    })?;
+    cmd.current_dir(&dir);
+    let mut child = cmd.spawn().map_err(start_problem)?;
 
     let stdout = child.stdout.take().ok_or("no output from Claude Code")?;
     let stderr = child.stderr.take().ok_or("no error output from Claude Code")?;
@@ -257,24 +254,27 @@ fn handle(app: &AppHandle, event: &Value) {
                 }
             }
         }
-        "rate_limit_event" => {
-            let windows = &event["rate_limit_info"]["unifiedWindows"];
-            let read = |w: &Value| -> Option<Window> {
-                let used = w["utilization"].as_f64()? * 100.0;
-                Some(Window { used, resets_at: w["resetsAt"].as_i64() })
-            };
-            let usage = Usage { five: read(&windows["five_hour"]), week: read(&windows["seven_day"]) };
-            if usage.five.is_some() || usage.week.is_some() {
-                save_usage(app, &usage);
-                let _ = app.emit("usage", usage);
-            }
-        }
+        "rate_limit_event" => record_usage(app, event),
         "result" => {
             let is_error = event["is_error"].as_bool().unwrap_or(false);
             let text = if is_error { event["result"].as_str().map(str::to_string) } else { None };
             emit(Out::Done { is_error, text });
         }
         _ => {}
+    }
+}
+
+/// Update the 5-hour and weekly bars from a `rate_limit_event`.
+pub fn record_usage(app: &AppHandle, event: &Value) {
+    let windows = &event["rate_limit_info"]["unifiedWindows"];
+    let read = |w: &Value| -> Option<Window> {
+        let used = w["utilization"].as_f64()? * 100.0;
+        Some(Window { used, resets_at: w["resetsAt"].as_i64() })
+    };
+    let usage = Usage { five: read(&windows["five_hour"]), week: read(&windows["seven_day"]) };
+    if usage.five.is_some() || usage.week.is_some() {
+        save_usage(app, &usage);
+        let _ = app.emit("usage", usage);
     }
 }
 

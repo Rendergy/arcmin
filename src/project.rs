@@ -1,0 +1,742 @@
+//! Inside a project: its helpers, and the conversation with whichever helper is picked.
+//!
+//! Helpers really build: they change the project's files and run commands. When one needs an OK,
+//! the question shows up in the conversation with Allow, Always allow here, and No.
+
+use leptos::html;
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::JsCast;
+
+use crate::board::{kind_label, Project};
+use crate::kepler::{split_choices, ChoiceBar};
+use crate::{markdown, tauri};
+
+#[derive(Deserialize, Clone, PartialEq)]
+struct HelperInfo {
+    id: String,
+    name: String,
+    hue: u16,
+    #[serde(default)]
+    working: bool,
+    #[serde(default)]
+    waiting: bool,
+}
+
+#[derive(Deserialize, Clone)]
+struct SavedEntry {
+    who: String,
+    text: String,
+    detail: Option<String>,
+    request: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChatData {
+    entries: Vec<SavedEntry>,
+    open: Vec<String>,
+    working: bool,
+}
+
+#[derive(Deserialize, Clone)]
+struct Incoming {
+    project: String,
+    helper: String,
+    #[serde(flatten)]
+    out: Out,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Out {
+    TextStart,
+    Delta { text: String },
+    Text { text: String },
+    Tool { label: String, detail: Option<String> },
+    Ask { request: String, label: String, detail: Option<String>, can_always: bool },
+    Answered { request: String, text: String },
+    Note { text: String },
+    Done { is_error: bool, text: Option<String> },
+    Problem { text: String },
+    Exit,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Who {
+    You,
+    Helper,
+    Tool,
+    Ask,
+    Note,
+    Problem,
+}
+
+/// One row of the conversation.
+#[derive(Clone)]
+struct Item {
+    id: usize,
+    who: Who,
+    text: RwSignal<String>,
+    live: RwSignal<bool>,
+    detail: Option<String>,
+    request: Option<String>,
+    can_always: bool,
+    /// For a question: how the user answered, once they have.
+    answer: RwSignal<Option<String>>,
+}
+
+#[derive(Serialize)]
+struct ProjectArgs {
+    project: String,
+}
+
+#[derive(Serialize)]
+struct HelperArgs {
+    project: String,
+    helper: String,
+}
+
+#[derive(Serialize)]
+struct SendArgs {
+    project: String,
+    helper: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct AnswerArgs {
+    project: String,
+    helper: String,
+    request: String,
+    allow: bool,
+    always: bool,
+}
+
+#[derive(Serialize)]
+struct FolderArgs {
+    id: String,
+    pick: bool,
+}
+
+#[derive(Serialize)]
+struct TrustArgs {
+    id: String,
+    trust: String,
+}
+
+#[derive(Serialize)]
+struct IdArgs {
+    id: String,
+}
+
+#[derive(Serialize)]
+struct LinkArgs {
+    url: String,
+}
+
+const TRUST: [(&str, &str, &str); 3] = [
+    ("ask", "Ask me first", "Helpers ask before changing files or running commands"),
+    ("edits", "Edit freely", "Helpers change files freely and ask before running commands"),
+    ("auto", "Auto", "Claude decides what's safe and only asks about risky steps"),
+];
+
+const STARTERS: [(&str, &str); 3] = [
+    ("Start building", "Let's start building this project. Ask me what you need to know first."),
+    ("Look around", "Take a look at what's in this project's folder and tell me what you find, in plain words."),
+    ("Fix something", "Something in this project isn't working. Help me find it and fix it."),
+];
+
+#[component]
+pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<Project>) -> impl IntoView {
+    let project = RwSignal::new(project);
+    let pid = StoredValue::new(project.get_untracked().id.clone());
+    let helpers = RwSignal::new(Vec::<HelperInfo>::new());
+    let selected = RwSignal::new(None::<String>);
+    let items = RwSignal::new(Vec::<Item>::new());
+    let busy = RwSignal::new(false);
+    let draft = RwSignal::new(String::new());
+    let problem = RwSignal::new(None::<String>);
+    let confirm_home = RwSignal::new(false);
+    let next_id = StoredValue::new(0usize);
+    let list_ref = NodeRef::<html::Div>::new();
+    let input_ref = NodeRef::<html::Textarea>::new();
+    let owner = StoredValue::new(Owner::current().expect("ProjectView runs inside the app"));
+
+    let push = move |who: Who, text: String, live: bool, detail: Option<String>, request: Option<String>, can_always: bool, answer: Option<String>| {
+        let id = next_id.get_value();
+        next_id.set_value(id + 1);
+        let (text, live, answer) = owner.with_value(|o| o.with(|| (RwSignal::new(text), RwSignal::new(live), RwSignal::new(answer))));
+        items.update(|v| v.push(Item { id, who, text, live, detail, request, can_always, answer }));
+    };
+    let say = move |who: Who, text: String| push(who, text, false, None, None, false, None);
+    let live_reply = move || items.with_untracked(|v| v.last().cloned()).filter(|i| i.who == Who::Helper && i.live.get_untracked());
+    let settle = move || {
+        if let Some(item) = live_reply() {
+            item.live.set(false);
+        }
+    };
+    let set_flags = move |helper: &str, working: Option<bool>, waiting: Option<bool>| {
+        helpers.update(|list| {
+            if let Some(h) = list.iter_mut().find(|h| h.id == helper) {
+                if let Some(w) = working {
+                    h.working = w;
+                }
+                if let Some(w) = waiting {
+                    h.waiting = w;
+                }
+            }
+        });
+    };
+
+    let helper_name = move || {
+        let id = selected.get()?;
+        helpers.with(|l| l.iter().find(|h| h.id == id).map(|h| h.name.clone()))
+    };
+
+    // Open one helper's conversation from what was saved.
+    let open_chat = move |helper: String| {
+        selected.set(Some(helper.clone()));
+        items.set(Vec::new());
+        busy.set(false);
+        confirm_home.set(false);
+        leptos::task::spawn_local(async move {
+            let Ok(chat) = tauri::call::<_, ChatData>("helper_chat", &HelperArgs { project: pid.get_value(), helper: helper.clone() }).await else { return };
+            if selected.get_untracked().as_deref() != Some(helper.as_str()) {
+                return;
+            }
+            // Answers are saved as notes that point at their question.
+            let answers: Vec<(String, String)> =
+                chat.entries.iter().filter(|e| e.who == "note").filter_map(|e| Some((e.request.clone()?, e.text.clone()))).collect();
+            for e in chat.entries {
+                match e.who.as_str() {
+                    "you" => say(Who::You, e.text),
+                    "helper" => say(Who::Helper, e.text),
+                    "tool" => push(Who::Tool, e.text, false, e.detail, None, false, None),
+                    "problem" => say(Who::Problem, e.text),
+                    "note" if e.request.is_none() => say(Who::Note, e.text),
+                    "ask" => {
+                        let request = e.request.clone().unwrap_or_default();
+                        let answer = if chat.open.contains(&request) {
+                            None
+                        } else {
+                            Some(answers.iter().find(|(r, _)| *r == request).map(|(_, t)| t.clone()).unwrap_or_else(|| "Not answered".into()))
+                        };
+                        push(Who::Ask, e.text, false, e.detail, Some(request), true, answer)
+                    }
+                    _ => {}
+                }
+            }
+            busy.set(chat.working);
+        });
+    };
+
+    let load_helpers = move |pick_first: bool| {
+        leptos::task::spawn_local(async move {
+            if project.with_untracked(|p| p.folder.is_none()) {
+                return;
+            }
+            let mut list = tauri::call::<_, Vec<HelperInfo>>("helpers_list", &ProjectArgs { project: pid.get_value() }).await.unwrap_or_default();
+            // Every project starts with one helper.
+            if list.is_empty() {
+                if let Ok(h) = tauri::call::<_, HelperInfo>("helper_add", &ProjectArgs { project: pid.get_value() }).await {
+                    list.push(h);
+                }
+            }
+            let first = list.first().map(|h| h.id.clone());
+            helpers.set(list);
+            if pick_first {
+                if let Some(id) = first {
+                    open_chat(id);
+                }
+            }
+        });
+    };
+    load_helpers(true);
+
+    tauri::listen_here::<Incoming>("helper", move |msg| {
+        if msg.project != pid.get_value() {
+            return;
+        }
+        let here = selected.get_untracked().as_deref() == Some(msg.helper.as_str());
+        match msg.out {
+            Out::TextStart if here => {
+                if live_reply().is_none() {
+                    push(Who::Helper, String::new(), true, None, None, false, None);
+                }
+            }
+            Out::Delta { text } if here => match live_reply() {
+                Some(item) => item.text.update(|t| t.push_str(&text)),
+                None => push(Who::Helper, text, true, None, None, false, None),
+            },
+            Out::Text { text } if here => match live_reply() {
+                Some(item) => {
+                    item.text.set(text);
+                    item.live.set(false);
+                }
+                None => say(Who::Helper, text),
+            },
+            Out::Tool { label, detail } if here => {
+                settle();
+                push(Who::Tool, label, false, detail, None, false, None);
+            }
+            Out::Ask { request, label, detail, can_always } => {
+                set_flags(&msg.helper, None, Some(true));
+                if here {
+                    settle();
+                    push(Who::Ask, label, false, detail, Some(request), can_always, None);
+                }
+            }
+            Out::Answered { request, text } => {
+                set_flags(&msg.helper, None, Some(false));
+                if here {
+                    items.with_untracked(|v| {
+                        if let Some(item) = v.iter().find(|i| i.request.as_deref() == Some(request.as_str())) {
+                            item.answer.set(Some(text));
+                        }
+                    });
+                }
+            }
+            Out::Note { text } if here => say(Who::Note, text),
+            Out::Done { is_error, text } => {
+                set_flags(&msg.helper, Some(false), Some(false));
+                if here {
+                    settle();
+                    busy.set(false);
+                    if is_error {
+                        say(Who::Problem, text.unwrap_or_else(|| "Something went wrong.".into()));
+                    }
+                }
+            }
+            Out::Problem { text } if here => {
+                if busy.get_untracked() {
+                    settle();
+                    busy.set(false);
+                    say(Who::Problem, text);
+                }
+            }
+            Out::Exit => {
+                set_flags(&msg.helper, Some(false), Some(false));
+                if here {
+                    settle();
+                    busy.set(false);
+                    // Questions nobody can answer anymore.
+                    items.with_untracked(|v| {
+                        for i in v.iter().filter(|i| i.who == Who::Ask) {
+                            if i.answer.get_untracked().is_none() {
+                                i.answer.set(Some("Not answered".into()));
+                            }
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+    });
+
+    // Keep the newest message in view.
+    Effect::new(move |_| {
+        items.with(|v| {
+            if let Some(last) = v.last() {
+                last.text.track();
+            }
+        });
+        busy.track();
+        if let Some(list) = list_ref.get() {
+            list.set_scroll_top(list.scroll_height());
+        }
+    });
+
+    let send = move |text: String| {
+        let text = text.trim().to_string();
+        let Some(helper) = selected.get_untracked() else { return };
+        if text.is_empty() {
+            return;
+        }
+        say(Who::You, text.clone());
+        draft.set(String::new());
+        busy.set(true);
+        set_flags(&helper, Some(true), None);
+        leptos::task::spawn_local(async move {
+            if let Err(e) = tauri::call::<_, ()>("helper_send", &SendArgs { project: pid.get_value(), helper: helper.clone(), text }).await {
+                busy.set(false);
+                set_flags(&helper, Some(false), None);
+                say(Who::Problem, e);
+            }
+        });
+    };
+
+    let answer = move |request: String, allow: bool, always: bool| {
+        let Some(helper) = selected.get_untracked() else { return };
+        leptos::task::spawn_local(async move {
+            if let Err(e) = tauri::call::<_, ()>("helper_answer", &AnswerArgs { project: pid.get_value(), helper, request, allow, always }).await {
+                problem.set(Some(e));
+            }
+        });
+    };
+
+    let stop = move |_| {
+        let Some(helper) = selected.get_untracked() else { return };
+        leptos::task::spawn_local(async move {
+            let _ = tauri::call::<_, ()>("helper_stop", &HelperArgs { project: pid.get_value(), helper }).await;
+        });
+    };
+
+    let add_helper = move |_| {
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, HelperInfo>("helper_add", &ProjectArgs { project: pid.get_value() }).await {
+                Ok(h) => {
+                    let id = h.id.clone();
+                    helpers.update(|l| l.push(h));
+                    open_chat(id);
+                }
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+
+    let send_home = move |_| {
+        let Some(helper) = selected.get_untracked() else { return };
+        confirm_home.set(false);
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, ()>("helper_remove", &HelperArgs { project: pid.get_value(), helper: helper.clone() }).await {
+                Ok(()) => {
+                    helpers.update(|l| l.retain(|h| h.id != helper));
+                    selected.set(None);
+                    items.set(Vec::new());
+                    load_helpers(true);
+                }
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+
+    let choose_folder = move |pick: bool| {
+        problem.set(None);
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, Option<Project>>("project_folder", &FolderArgs { id: pid.get_value(), pick }).await {
+                Ok(Some(p)) => {
+                    project.set(p.clone());
+                    on_change.run(p);
+                    load_helpers(true);
+                }
+                Ok(None) => {}
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+
+    let set_trust = move |trust: &'static str| {
+        project.update(|p| p.trust = trust.to_string());
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, Project>("project_trust", &TrustArgs { id: pid.get_value(), trust: trust.into() }).await {
+                Ok(p) => on_change.run(p),
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+
+    let show_folder = move |_| {
+        leptos::task::spawn_local(async move {
+            if let Err(e) = tauri::call::<_, ()>("project_show_folder", &IdArgs { id: pid.get_value() }).await {
+                problem.set(Some(e));
+            }
+        });
+    };
+
+    let on_key = move |ev: web_sys::KeyboardEvent| {
+        if ev.key() == "Enter" && !ev.shift_key() {
+            ev.prevent_default();
+            send(draft.get_untracked());
+        }
+    };
+
+    // Links open in the browser, never inside Arcmin.
+    let on_click = move |ev: web_sys::MouseEvent| {
+        let Some(target) = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
+        if let Ok(Some(link)) = target.closest("a[href]") {
+            ev.prevent_default();
+            if let Some(url) = link.get_attribute("href") {
+                leptos::task::spawn_local(async move {
+                    let _ = tauri::call::<_, ()>("open_link", &LinkArgs { url }).await;
+                });
+            }
+        }
+    };
+
+    let thinking = move || {
+        busy.get()
+            && items.with(|v| {
+                !v.last().is_some_and(|i| (i.who == Who::Helper && i.live.get() && !i.text.get().is_empty()) || (i.who == Who::Ask && i.answer.get().is_none()))
+            })
+    };
+
+    let folder_name = move || {
+        project.with(|p| {
+            p.folder.as_ref().map(|f| f.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(f).to_string())
+        })
+    };
+
+    let crew = move || {
+        view! {
+            <aside class="crew glass">
+                <h2>"Helpers"</h2>
+                <div class="crew-list">
+                    <For each=move || helpers.get() key=|h| (h.id.clone(), h.working, h.waiting) let:h>
+                        {
+                            let id = h.id.clone();
+                            let id2 = h.id.clone();
+                            view! {
+                                <button
+                                    class="crew-member"
+                                    class:on=move || selected.get().as_deref() == Some(id.as_str())
+                                    on:click=move |_| open_chat(id2.clone())
+                                >
+                                    <span class="crew-avatar" class:working=h.working style=format!("--hue:{}", h.hue)>
+                                        {h.name.chars().next().unwrap_or('?').to_string()}
+                                    </span>
+                                    <span class="crew-text">
+                                        <span class="crew-name">{h.name.clone()}</span>
+                                        <span class="crew-status" class:waiting=h.waiting>
+                                            {if h.waiting {
+                                                "Needs your OK"
+                                            } else if h.working {
+                                                "Working\u{2026}"
+                                            } else {
+                                                "Ready"
+                                            }}
+                                        </span>
+                                    </span>
+                                </button>
+                            }
+                        }
+                    </For>
+                </div>
+                <button class="crew-add" on:click=add_helper>"+ Add a helper"</button>
+            </aside>
+        }
+    };
+
+    let desk = move || {
+        view! {
+            <div class="desk glass">
+                <header class="desk-head">
+                    <div class="desk-title">
+                        <h2>{move || helper_name().unwrap_or_default()}</h2>
+                        <p>{move || if busy.get() { "Working on it" } else { "Ready when you are" }}</p>
+                    </div>
+                    <Show when=move || busy.get()>
+                        <button class="ghost-button" on:click=stop>"Stop"</button>
+                    </Show>
+                    <Show
+                        when=move || confirm_home.get()
+                        fallback=move || view! { <button class="link-button" on:click=move |_| confirm_home.set(true)>"Send home"</button> }
+                    >
+                        <span class="home-confirm">
+                            "Send " {move || helper_name().unwrap_or_default()} " home? Their chat goes too; files stay."
+                            <button class="danger small" on:click=send_home>"Send home"</button>
+                            <button class="link-button" on:click=move |_| confirm_home.set(false)>"Keep"</button>
+                        </span>
+                    </Show>
+                </header>
+
+                <div class="conversation" node_ref=list_ref on:click=on_click>
+                    <Show when=move || items.with(|v| v.is_empty()) && !busy.get()>
+                        <div class="welcome">
+                            <h2>{move || format!("Say hi to {}.", helper_name().unwrap_or_else(|| "your helper".into()))}</h2>
+                            <p>"Tell them what to build or change, or pick a place to start."</p>
+                            <div class="starters">
+                                {STARTERS
+                                    .iter()
+                                    .map(|(label, prompt)| {
+                                        let prompt = prompt.to_string();
+                                        view! { <button class="chip" on:click=move |_| send(prompt.clone())>{*label}</button> }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        </div>
+                    </Show>
+                    <For each=move || items.get() key=|item| item.id let:item>
+                        {
+                            let item_id = item.id;
+                            match item.who {
+                                Who::You => view! { <div class="bubble you">{move || item.text.get()}</div> }.into_any(),
+                                Who::Helper => {
+                                    let active = Signal::derive(move || !busy.get() && items.with(|v| v.last().map(|l| l.id)) == Some(item_id));
+                                    view! {
+                                        <div
+                                            class="bubble kepler"
+                                            class:live=move || item.live.get()
+                                            class:empty=move || item.text.with(|t| split_choices(t).0.trim().is_empty())
+                                            inner_html=move || item.text.with(|t| markdown::to_html(&split_choices(t).0))
+                                        ></div>
+                                        {move || {
+                                            if item.live.get() {
+                                                return None;
+                                            }
+                                            item.text.with(|t| split_choices(t).1).map(|(multi, options)| {
+                                                view! {
+                                                    <ChoiceBar
+                                                        multi=multi
+                                                        options=options
+                                                        active=active
+                                                        on_pick=Callback::new(move |a: String| send(a))
+                                                        on_type=Callback::new(move |_: ()| {
+                                                            if let Some(input) = input_ref.get_untracked() {
+                                                                let _ = input.focus();
+                                                            }
+                                                        })
+                                                    />
+                                                }
+                                            })
+                                        }}
+                                    }
+                                    .into_any()
+                                }
+                                Who::Tool => view! {
+                                    <div class="tool-chip" title=item.detail.clone().unwrap_or_default()>
+                                        <span class="tool-dot"></span>
+                                        <span>{move || item.text.get()}</span>
+                                        {item.detail.clone().map(|d| view! { <code class="tool-detail">{d}</code> })}
+                                    </div>
+                                }
+                                .into_any(),
+                                Who::Ask => {
+                                    let request = item.request.clone().unwrap_or_default();
+                                    let (r1, r2, r3) = (request.clone(), request.clone(), request);
+                                    let can_always = item.can_always;
+                                    view! {
+                                        <div class="ask-card" class:done=move || item.answer.get().is_some()>
+                                            <p class="ask-label"><span class="ask-icon"></span>{move || item.text.get()}</p>
+                                            {item.detail.clone().map(|d| view! { <pre class="ask-detail">{d}</pre> })}
+                                            {move || match item.answer.get() {
+                                                Some(a) => view! { <p class="ask-answer">{a}</p> }.into_any(),
+                                                None => {
+                                                    let (r1, r2, r3) = (r1.clone(), r2.clone(), r3.clone());
+                                                    view! {
+                                                        <div class="ask-buttons">
+                                                            <button class="primary small" on:click=move |_| answer(r1.clone(), true, false)>"Allow"</button>
+                                                            {can_always.then(|| view! {
+                                                                <button class="ghost-button" on:click=move |_| answer(r2.clone(), true, true)>"Always allow here"</button>
+                                                            })}
+                                                            <button class="ghost-button no" on:click=move |_| answer(r3.clone(), false, false)>"No"</button>
+                                                        </div>
+                                                    }
+                                                    .into_any()
+                                                }
+                                            }}
+                                        </div>
+                                    }
+                                    .into_any()
+                                }
+                                Who::Note => view! { <div class="note-line">{move || item.text.get()}</div> }.into_any(),
+                                Who::Problem => view! { <div class="bubble problem">{move || item.text.get()}</div> }.into_any(),
+                            }
+                        }
+                    </For>
+                    <Show when=thinking>
+                        <div class="thinking" aria-label="Working">
+                            <span></span>
+                            <span></span>
+                            <span></span>
+                        </div>
+                    </Show>
+                </div>
+
+                <div class="composer">
+                    <textarea
+                        node_ref=input_ref
+                        rows="1"
+                        placeholder=move || format!("Message {}\u{2026}", helper_name().unwrap_or_else(|| "your helper".into()))
+                        prop:value=move || draft.get()
+                        on:input:target=move |ev| draft.set(ev.target().value())
+                        on:keydown=on_key
+                    ></textarea>
+                    <button
+                        class="send"
+                        disabled=move || draft.with(|d| d.trim().is_empty()) || selected.get().is_none()
+                        on:click=move |_| send(draft.get_untracked())
+                        aria-label="Send"
+                    >
+                        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                            <path d="M4 12h13M12 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                    </button>
+                </div>
+            </div>
+        }
+    };
+
+    let folder_setup = move || {
+        view! {
+            <div class="folder-setup glass">
+                <h2>{move || format!("Where should {} live?", project.with(|p| p.name.clone()))}</h2>
+                <p>"Helpers keep everything they make in one folder on your computer."</p>
+                <div class="methods">
+                    <button class="choice method" on:click=move |_| choose_folder(false)>
+                        <span class="method-icon planet"></span>
+                        <span class="choice-text">
+                            <span class="choice-label">"Make a new folder for it"</span>
+                            <span class="choice-detail">"In Documents, Arcmin Projects"</span>
+                        </span>
+                    </button>
+                    <button class="choice method" on:click=move |_| choose_folder(true)>
+                        <span class="method-icon key"></span>
+                        <span class="choice-text">
+                            <span class="choice-label">"Use a folder I already have"</span>
+                            <span class="choice-detail">"For a project you've started before"</span>
+                        </span>
+                    </button>
+                </div>
+            </div>
+        }
+    };
+
+    view! {
+        <section class="workshop">
+            <header class="workshop-head">
+                <button class="back" on:click=move |_| on_back.run(())>
+                    <span class="back-arrow"></span>
+                    "Projects"
+                </button>
+                <div class="workshop-title">
+                    <h1>{move || project.with(|p| p.name.clone())}</h1>
+                    <p>
+                        {move || project.with(|p| kind_label(&p.kind))}
+                        {move || folder_name().map(|f| view! {
+                            " \u{b7} "
+                            <button class="folder-chip" title="Show in your files" on:click=show_folder>{f}</button>
+                        })}
+                    </p>
+                </div>
+                <Show when=move || project.with(|p| p.folder.is_some())>
+                    <div class="trust" role="radiogroup" aria-label="How much helpers may do without asking">
+                        {TRUST
+                            .iter()
+                            .map(|&(key, label, detail)| {
+                                view! {
+                                    <button
+                                        class="trust-option"
+                                        class:on=move || project.with(|p| p.trust == key)
+                                        title=detail
+                                        on:click=move |_| set_trust(key)
+                                    >
+                                        {label}
+                                    </button>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                </Show>
+            </header>
+            <Show when=move || problem.get().is_some()>
+                <p class="problem-line" on:click=move |_| problem.set(None)>{move || problem.get().unwrap_or_default()}</p>
+            </Show>
+            <Show when=move || project.with(|p| p.folder.is_some()) fallback=folder_setup>
+                <div class="workshop-body">
+                    {crew}
+                    {desk}
+                </div>
+            </Show>
+        </section>
+    }
+}
