@@ -51,7 +51,7 @@ A desktop app that replaces Mochi Garden. You see projects instead of terminal s
 
 ## The pieces
 
-1. **Mission Control (home):** a Claude used only to plan, answer questions, set things up and diagnose other projects. It can read other projects' Star Charts and logs.
+1. **Dashboard Manager (home):** a Claude used only to plan, answer questions, set things up and diagnose other projects. It can read other projects' Star Charts and logs.
 2. **Project board:** Planning, Building and Finished columns of square cards, each showing a live screenshot. Drag between columns. Moving a card to Finished sets off a supernova.
 3. **New-project flow:**
    - Category: Game, Website, App/Software, or Mix.

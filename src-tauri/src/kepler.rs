@@ -1,4 +1,4 @@
-//! Kepler: the guide at Mission Control.
+//! Kepler: the guide in the Dashboard Manager.
 //!
 //! Kepler is the user's own Claude Code, run in the background in its streaming mode. Arcmin writes
 //! each message to its input and reads every event it prints, then forwards the parts the screen
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Who Kepler is. Added to Claude Code's own instructions, never replacing them.
-const PERSONA: &str = "You are Kepler, the guide at Mission Control inside Arcmin. Arcmin is a \
+const PERSONA: &str = "You are Kepler, the guide in the Dashboard Manager inside Arcmin. Arcmin is a \
 desktop app where teams of AI helpers build software projects, and each project is shown as a \
 solar system that grows while they work. Your job here is only to plan new projects, answer \
 questions, help the user set things up, and diagnose problems in their other projects. You do \

@@ -8,14 +8,14 @@ use leptos::prelude::*;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
-    MissionControl,
+    DashboardManager,
     Projects,
     ImageStudio,
     Settings,
 }
 
 const PAGES: [(Page, &str, bool); 4] = [
-    (Page::MissionControl, "Mission Control", true),
+    (Page::DashboardManager, "Dashboard Manager", true),
     (Page::Projects, "Projects", false),
     (Page::ImageStudio, "Image Studio", false),
     (Page::Settings, "Settings", false),
@@ -23,7 +23,7 @@ const PAGES: [(Page, &str, bool); 4] = [
 
 #[component]
 fn App() -> impl IntoView {
-    let page = RwSignal::new(Page::MissionControl);
+    let page = RwSignal::new(Page::DashboardManager);
 
     view! {
         <sky::Sky />
@@ -56,7 +56,7 @@ fn App() -> impl IntoView {
             </nav>
             <main class="stage">
                 {move || match page.get() {
-                    Page::MissionControl => view! { <kepler::MissionControl /> }.into_any(),
+                    Page::DashboardManager => view! { <kepler::DashboardManager /> }.into_any(),
                     _ => view! { <div class="soon-page">"Coming soon"</div> }.into_any(),
                 }}
             </main>

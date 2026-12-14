@@ -241,7 +241,7 @@ button {
   to { opacity: 1; transform: none; }
 }
 
-/* ---------- Mission Control ---------- */
+/* ---------- Dashboard Manager ---------- */
 
 .mission {
   width: min(920px, 100%);

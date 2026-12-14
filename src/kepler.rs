@@ -1,4 +1,4 @@
-//! Mission Control: the conversation with Kepler.
+//! The Dashboard Manager: the conversation with Kepler.
 
 use leptos::html;
 use leptos::prelude::*;
@@ -50,13 +50,13 @@ struct LinkArgs {
 
 const STARTERS: [(&str, &str); 4] = [
     ("Plan a new project", "I'd like to plan a new project. Can you walk me through it?"),
-    ("What can you do?", "What can you help me with here at Mission Control?"),
+    ("What can you do?", "What can you help me with here in the Dashboard Manager?"),
     ("Fix a project", "One of my projects has a problem. Can you help me figure out what's wrong?"),
     ("Explain how Arcmin works", "How does Arcmin work, and what are helpers?"),
 ];
 
 #[component]
-pub fn MissionControl() -> impl IntoView {
+pub fn DashboardManager() -> impl IntoView {
     let items = RwSignal::new(Vec::<Item>::new());
     let busy = RwSignal::new(false);
     let draft = RwSignal::new(String::new());
@@ -66,7 +66,7 @@ pub fn MissionControl() -> impl IntoView {
 
     // Rows are created under this component, not under whatever button was clicked (a starter
     // button disappears once the conversation begins, and its signals would go with it).
-    let owner = StoredValue::new(Owner::current().expect("MissionControl runs inside the app"));
+    let owner = StoredValue::new(Owner::current().expect("DashboardManager runs inside the app"));
     let push = move |who: Who, text: String, live: bool| {
         let id = next_id.get_value();
         next_id.set_value(id + 1);
@@ -197,7 +197,7 @@ pub fn MissionControl() -> impl IntoView {
                     </div>
                     <div class="kepler-title">
                         <h1>"Kepler"</h1>
-                        <p>"Mission Control"</p>
+                        <p>"Dashboard Manager"</p>
                     </div>
                     <Show when=move || busy.get()>
                         <button class="ghost-button" on:click=stop>"Stop"</button>
