@@ -118,20 +118,103 @@ button {
 .stars {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
-.star {
+
+/* The nebula that follows the mouse. Each cloud is two soft, lumpy shapes turning slowly, so it
+   reads as drifting gas rather than a spotlight. It glows brighter while the mouse moves. */
+.aurora-layer {
   position: absolute;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 6px rgba(200, 230, 255, 0.8);
-  opacity: var(--glow);
-  animation: twinkle 6s ease-in-out infinite;
+  inset: -40px;
+  transform: translate3d(calc(var(--px, 0) * -36px), calc(var(--py, 0) * -24px), 0);
 }
 
-@keyframes twinkle {
-  0%, 100% { opacity: var(--glow); transform: scale(1); }
-  50% { opacity: calc(var(--glow) * 0.25); transform: scale(0.7); }
+.nebula {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  opacity: calc(0.75 + var(--energy, 0) * 0.25);
+}
+
+.cloud {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
+}
+
+.cloud i,
+.cloud b {
+  position: absolute;
+  display: block;
+  border-radius: 42% 58% 63% 37% / 45% 38% 62% 55%;
+  will-change: transform;
+  animation: churn 30s linear infinite;
+}
+
+.c1 i {
+  width: 300px; height: 230px; left: -150px; top: -115px;
+  background: radial-gradient(circle at 45% 45%, rgba(120, 255, 230, 0.5), rgba(45, 226, 192, 0.22) 40%, transparent 70%);
+  filter: blur(34px);
+  animation-duration: 22s;
+}
+.c1 b {
+  width: 160px; height: 120px; left: -40px; top: -90px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.28), transparent 70%);
+  filter: blur(26px);
+  animation-duration: 17s;
+  animation-direction: reverse;
+}
+
+.c2 i {
+  width: 440px; height: 320px; left: -220px; top: -160px;
+  background: radial-gradient(circle at 40% 55%, rgba(139, 92, 246, 0.5), rgba(139, 92, 246, 0.18) 45%, transparent 72%);
+  filter: blur(46px);
+  animation-duration: 36s;
+  animation-direction: reverse;
+}
+.c2 b {
+  width: 260px; height: 160px; left: -20px; top: 10px;
+  background: radial-gradient(circle, rgba(45, 226, 192, 0.3), transparent 70%);
+  filter: blur(40px);
+  animation-duration: 28s;
+}
+
+.c3 i {
+  width: 560px; height: 400px; left: -280px; top: -200px;
+  background: radial-gradient(circle at 55% 45%, rgba(209, 108, 245, 0.34), rgba(139, 92, 246, 0.12) 50%, transparent 72%);
+  filter: blur(56px);
+  animation-duration: 52s;
+}
+.c3 b {
+  width: 300px; height: 200px; left: -300px; top: -40px;
+  background: radial-gradient(circle, rgba(60, 245, 154, 0.2), transparent 70%);
+  filter: blur(48px);
+  animation-duration: 44s;
+  animation-direction: reverse;
+}
+
+.c4 i {
+  width: 760px; height: 540px; left: -380px; top: -270px;
+  background: radial-gradient(circle at 50% 50%, rgba(45, 226, 192, 0.2), rgba(139, 92, 246, 0.12) 50%, transparent 72%);
+  filter: blur(70px);
+  animation-duration: 70s;
+  animation-direction: reverse;
+}
+.c4 b {
+  width: 420px; height: 260px; left: 40px; top: -200px;
+  background: radial-gradient(circle, rgba(209, 108, 245, 0.18), transparent 70%);
+  filter: blur(60px);
+  animation-duration: 60s;
+}
+
+@keyframes churn {
+  0% { transform: rotate(0deg) scale(1, 1); }
+  50% { transform: rotate(180deg) scale(1.14, 0.9); }
+  100% { transform: rotate(360deg) scale(1, 1); }
 }
 
 .vignette {
@@ -141,7 +224,7 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .aurora, .star { animation: none; }
+  .aurora, .cloud i, .cloud b { animation: none; }
 }
 
 /* ---------- Glass ---------- */
@@ -683,4 +766,136 @@ button {
   width: 1px;
   height: 26px;
   background: rgba(255, 255, 255, 0.12);
+}
+
+/* ---------- Answers to click ---------- */
+
+.choices {
+  align-self: flex-start;
+  width: min(640px, 92%);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: -4px;
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 13px 16px;
+  border-radius: 18px;
+  border: 1px solid transparent;
+  background: linear-gradient(var(--glass-strong), var(--glass-strong)) padding-box, var(--edge) border-box;
+  animation: pop 0.55s var(--ease) both;
+  transition: transform 0.35s var(--ease), box-shadow 0.35s var(--ease), background 0.35s var(--ease);
+}
+
+.choice:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 28px rgba(45, 226, 192, 0.2);
+}
+
+.choice.on {
+  background: linear-gradient(120deg, rgba(45, 226, 192, 0.26), rgba(139, 92, 246, 0.3)) padding-box, var(--edge) border-box;
+  box-shadow: 0 0 0 1px rgba(45, 226, 192, 0.45), 0 10px 28px rgba(45, 226, 192, 0.22);
+}
+
+.choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.choice-label {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.choice-detail {
+  font-size: 14px;
+  color: var(--ink-soft);
+  line-height: 1.35;
+}
+
+.tick {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 7px;
+  border: 1.5px solid rgba(255, 255, 255, 0.3);
+  transition: all 0.3s var(--ease);
+}
+
+.choice.on .tick {
+  border-color: transparent;
+  background: linear-gradient(135deg, var(--teal), var(--green));
+  box-shadow: 0 0 10px rgba(45, 226, 192, 0.6), inset 0 0 0 5px rgba(6, 18, 26, 0.0);
+}
+
+.choice.on .tick::after {
+  content: "";
+  display: block;
+  width: 5px;
+  height: 10px;
+  margin: 2px 0 0 6.5px;
+  border: solid #06121a;
+  border-width: 0 2.4px 2.4px 0;
+  transform: rotate(45deg);
+}
+
+.choice-row {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.choice-own {
+  border: 1px dashed rgba(255, 255, 255, 0.22);
+  background: transparent;
+  color: var(--ink-soft);
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 14px;
+  transition: all 0.3s var(--ease);
+}
+
+.choice-own:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: rgba(45, 226, 192, 0.6);
+}
+
+.choice-send {
+  margin-left: auto;
+  border: none;
+  padding: 10px 20px;
+  border-radius: 999px;
+  font-weight: 600;
+  color: #06121a;
+  background: linear-gradient(135deg, var(--teal), var(--green));
+  box-shadow: 0 6px 20px rgba(45, 226, 192, 0.3);
+  transition: opacity 0.3s var(--ease), transform 0.3s var(--ease);
+}
+
+.choice-send:disabled {
+  opacity: 0.35;
+  box-shadow: none;
+  cursor: default;
+}
+
+/* Answered questions stay as a quiet record of what was picked. */
+.choices.done .choice {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.choices.done .choice.on {
+  opacity: 0.85;
+}
+
+.choices.done .choice-row {
+  display: none;
 }

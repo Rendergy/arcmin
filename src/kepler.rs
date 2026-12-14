@@ -227,15 +227,40 @@ pub fn DashboardManager() -> impl IntoView {
                     <For each=move || items.get() key=|item| item.id let:item>
                         {move || match item.who {
                             Who::You => view! { <div class="bubble you">{move || item.text.get()}</div> }.into_any(),
-                            Who::Kepler => view! {
-                                <div
-                                    class="bubble kepler"
-                                    class:live=move || item.live.get()
-                                    class:empty=move || item.text.with(|t| t.trim().is_empty())
-                                    inner_html=move || markdown::to_html(&item.text.get())
-                                ></div>
+                            Who::Kepler => {
+                                let active = Signal::derive(move || {
+                                    !busy.get() && items.with(|v| v.last().map(|l| l.id)) == Some(item.id)
+                                });
+                                view! {
+                                    <div
+                                        class="bubble kepler"
+                                        class:live=move || item.live.get()
+                                        class:empty=move || item.text.with(|t| split_choices(t).0.trim().is_empty())
+                                        inner_html=move || item.text.with(|t| markdown::to_html(&split_choices(t).0))
+                                    ></div>
+                                    {move || {
+                                        if item.live.get() {
+                                            return None;
+                                        }
+                                        item.text.with(|t| split_choices(t).1).map(|(multi, options)| {
+                                            view! {
+                                                <ChoiceBar
+                                                    multi=multi
+                                                    options=options
+                                                    active=active
+                                                    on_pick=Callback::new(move |answer: String| send(answer))
+                                                    on_type=Callback::new(move |_: ()| {
+                                                        if let Some(input) = input_ref.get_untracked() {
+                                                            let _ = input.focus();
+                                                        }
+                                                    })
+                                                />
+                                            }
+                                        })
+                                    }}
+                                }
+                                .into_any()
                             }
-                            .into_any(),
                             Who::Tool => view! {
                                 <div class="tool-chip"><span class="tool-dot"></span>{move || item.text.get()}</div>
                             }
@@ -274,5 +299,138 @@ pub fn DashboardManager() -> impl IntoView {
                 </div>
             </div>
         </section>
+    }
+}
+
+/// One answer Kepler offers.
+#[derive(Clone, PartialEq)]
+struct Choice {
+    label: String,
+    detail: Option<String>,
+}
+
+/// Split a reply into the text to show and the answers to click, from its `<choices>` block.
+/// While the block is still being written, it is hidden instead of shown as raw text.
+fn split_choices(text: &str) -> (String, Option<(bool, Vec<Choice>)>) {
+    let start = match text.find("<choices") {
+        Some(i) => i,
+        None => {
+            // Hide a tag that has only partly arrived, like "<cho".
+            let cut = text.rfind('<').filter(|&i| "<choices".starts_with(&text[i..]));
+            return (text[..cut.unwrap_or(text.len())].to_string(), None);
+        }
+    };
+    let body = text[..start].trim_end().to_string();
+    let rest = &text[start..];
+    let Some(tag_end) = rest.find('>') else { return (body, None) };
+    let multi = rest[..tag_end].contains("multi");
+    let inner = &rest[tag_end + 1..];
+    let Some(close) = inner.find("</choices>") else { return (body, None) };
+    let options: Vec<Choice> = inner[..close]
+        .lines()
+        .filter_map(|line| {
+            let mut line = line.trim().trim_start_matches(['-', '*', '\u{2022}']).trim();
+            if line.starts_with(|c: char| c.is_ascii_digit()) {
+                line = line.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['.', ')']).trim();
+            }
+            if line.is_empty() {
+                return None;
+            }
+            let (label, detail) = match line.split_once(':') {
+                Some((l, d)) if !d.trim().is_empty() => (l.trim(), Some(d.trim().to_string())),
+                _ => (line.trim_end_matches(':'), None),
+            };
+            let label = label.trim_matches('*').trim().to_string();
+            Some(Choice { label, detail })
+        })
+        .collect();
+    (body, (!options.is_empty()).then_some((multi, options)))
+}
+
+/// "A", "A and B", "A, B and C".
+fn join_answers(labels: Vec<String>) -> String {
+    match labels.len() {
+        0 => String::new(),
+        1 => labels[0].clone(),
+        n => format!("{} and {}", labels[..n - 1].join(", "), labels[n - 1]),
+    }
+}
+
+/// Answers to a question as big buttons: one click answers. With `multi`, pick several and send.
+/// Typing an answer instead is always offered. Once answered, the buttons stay as a faded record.
+#[component]
+fn ChoiceBar(
+    multi: bool,
+    options: Vec<Choice>,
+    #[prop(into)] active: Signal<bool>,
+    on_pick: Callback<String>,
+    on_type: Callback<()>,
+) -> impl IntoView {
+    let picked = RwSignal::new(Vec::<usize>::new());
+    let options = StoredValue::new(options);
+    let buttons = options.with_value(|opts| {
+        opts.iter()
+            .enumerate()
+            .map(|(i, choice)| {
+                let label = choice.label.clone();
+                view! {
+                    <button
+                        class="choice"
+                        class:on=move || picked.with(|p| p.contains(&i))
+                        style=format!("animation-delay:{}ms", 80 * i)
+                        disabled=move || !active.get()
+                        on:click=move |_| {
+                            if multi {
+                                picked.update(|p| match p.iter().position(|&x| x == i) {
+                                    Some(k) => {
+                                        p.remove(k);
+                                    }
+                                    None => p.push(i),
+                                });
+                            } else {
+                                picked.set(vec![i]);
+                                on_pick.run(label.clone());
+                            }
+                        }
+                    >
+                        {multi.then(|| view! { <span class="tick"></span> })}
+                        <span class="choice-text">
+                            <span class="choice-label">{choice.label.clone()}</span>
+                            {choice.detail.clone().map(|d| view! { <span class="choice-detail">{d}</span> })}
+                        </span>
+                    </button>
+                }
+            })
+            .collect_view()
+    });
+    let send_picked = move |_| {
+        let mut chosen = picked.get_untracked();
+        chosen.sort_unstable();
+        let labels = options.with_value(|o| chosen.iter().map(|&i| o[i].label.clone()).collect());
+        on_pick.run(join_answers(labels));
+    };
+
+    view! {
+        <div class="choices" class:done=move || !active.get() class:multi=multi>
+            {buttons}
+            <div class="choice-row">
+                <button class="choice-own" disabled=move || !active.get() on:click=move |_| on_type.run(())>
+                    "Type my own answer"
+                </button>
+                {multi.then(|| view! {
+                    <button
+                        class="choice-send"
+                        disabled=move || !active.get() || picked.with(|p| p.is_empty())
+                        on:click=send_picked
+                    >
+                        {move || match picked.with(|p| p.len()) {
+                            0 => "Pick one or more".to_string(),
+                            1 => "Send 1 answer".to_string(),
+                            n => format!("Send {n} answers"),
+                        }}
+                    </button>
+                })}
+            </div>
+        </div>
     }
 }
