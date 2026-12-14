@@ -541,7 +541,7 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
     view! {
         <div class="welcome-screen">
             <div class="welcome-card glass">
-                <img class="welcome-logo" src="assets/logo.png" alt="" />
+                <img class="welcome-logo" src="assets/arcmin-logo.svg" alt="" />
                 <h1 class="greeting">{move || line.replace("{name}", &name())}</h1>
                 <p class="joke">{joke}</p>
                 {body}

@@ -267,9 +267,9 @@ button {
 }
 
 .brand img {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
+  width: 50px;
+  height: 50px;
+  filter: drop-shadow(0 0 10px rgba(110, 90, 255, 0.45));
 }
 
 .tabs {
@@ -925,8 +925,8 @@ button {
 }
 
 .welcome-logo {
-  width: 64px;
-  height: 64px;
+  width: 128px;
+  height: 128px;
   margin-bottom: 18px;
   filter: drop-shadow(0 0 18px rgba(45, 226, 192, 0.45));
   animation: breathe 6s ease-in-out infinite;
@@ -1538,12 +1538,11 @@ button {
 
 .star-core {
   position: absolute;
-  top: 42%;
-  left: 50%;
+  top: 25%;
+  left: 33%;
   width: 34%;
   aspect-ratio: 1;
   border-radius: 50%;
-  transform: translate(-50%, -50%);
   background: radial-gradient(circle at 40% 38%, #fff, hsl(var(--hue), 90%, 72%) 40%, hsl(var(--hue), 80%, 45%) 85%);
   box-shadow: 0 0 30px 6px hsla(var(--hue), 90%, 65%, 0.55);
   animation: breathe 6s ease-in-out infinite;
@@ -1551,13 +1550,13 @@ button {
 
 .star-ring {
   position: absolute;
-  top: 42%;
-  left: 50%;
+  top: 11%;
+  left: 19%;
   width: 62%;
   aspect-ratio: 1;
   border-radius: 50%;
   border: 1.5px solid hsla(var(--hue), 90%, 75%, 0.45);
-  transform: translate(-50%, -50%) rotateX(66deg);
+  transform: rotateX(66deg);
 }
 
 .card-shade {

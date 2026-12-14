@@ -69,7 +69,7 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
         <div class="app">
             <nav class="top-bar glass">
                 <div class="brand">
-                    <img src="assets/logo.png" alt="" />
+                    <img src="assets/arcmin-logo.svg" alt="" />
                     <span>"Arcmin"</span>
                 </div>
                 <div class="tabs">
