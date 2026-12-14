@@ -15,3 +15,17 @@ Status: early planning. Written in Rust. See [docs/PLAN.md](docs/PLAN.md).
 Licensed under the [MIT License](LICENSE).
 
 Arcmin is an independent project, not affiliated with or endorsed by Anthropic. It uses your own Claude Code install and sign-in.
+
+## Running it (for now)
+
+You need [Rust](https://rustup.rs), [Claude Code](https://claude.com/claude-code) (installed and signed in), and two build tools:
+
+```
+rustup target add wasm32-unknown-unknown
+cargo install --locked trunk tauri-cli
+cargo tauri dev
+```
+
+The screens are written in Rust with [Leptos](https://leptos.dev) and compiled to WebAssembly; the app around them is [Tauri](https://tauri.app). Kepler is your own Claude Code, started in its streaming mode and kept in plan mode (it looks and plans, it doesn't build).
+
+The Outfit typeface is by the Outfit Project Authors, under the SIL Open Font License (see `assets/fonts/OFL.txt`).
