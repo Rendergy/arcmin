@@ -14,6 +14,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::profiles::{self, Profiles};
+
 /// Who Kepler is. Added to Claude Code's own instructions, never replacing them.
 const PERSONA: &str = "You are Kepler, the guide in the Dashboard Manager inside Arcmin. Arcmin is a \
 desktop app where teams of AI helpers build software projects, and each project is shown as a \
@@ -21,7 +23,8 @@ solar system that grows while they work. Your job here is only to plan new proje
 questions, help the user set things up, and diagnose problems in their other projects. You do \
 not build projects yourself: building happens inside each project, by its helpers. Many people \
 who use Arcmin are visual thinkers and not programmers, so use plain words, keep paragraphs \
-short, and offer clear choices they can pick from. Introduce yourself as Kepler. If someone asks \
+short, and offer clear choices they can pick from. Call what the user is making a project (a game, a website, \
+an app), never a \"thing\" or other vague words. Introduce yourself as Kepler. If someone asks \
 what powers you, say honestly that you run on Claude, made by Anthropic, through their own \
 Claude Code sign-in.
 
@@ -109,6 +112,14 @@ impl Kepler {
         }
     }
 
+    /// Forget the conversation and stop, for example when someone else signs in.
+    pub fn reset(&self) {
+        self.stop();
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.session = None;
+        }
+    }
+
     fn set_session(&self, id: String) {
         if let Ok(mut inner) = self.inner.lock() {
             inner.session = Some(id);
@@ -118,7 +129,7 @@ impl Kepler {
 
 /// Where Claude Code is installed. It is usually on PATH; the native installer puts it in
 /// `~/.local/bin` on every system.
-fn claude_program() -> PathBuf {
+pub fn claude_program() -> PathBuf {
     let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
     if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
         let local = PathBuf::from(home).join(".local").join("bin").join(exe);
@@ -130,14 +141,14 @@ fn claude_program() -> PathBuf {
 }
 
 fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("kepler");
+    let profile = app.state::<Profiles>().current(app).ok_or("Please sign in first.")?;
+    let dir = profiles::profile_dir(app, &profile.id)?.join("kepler");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
     let mut cmd = Command::new(claude_program());
+    if let Some(claude) = profiles::claude_dir(app, &profile) {
+        cmd.env("CLAUDE_CONFIG_DIR", claude);
+    }
     cmd.args([
         "-p",
         "--input-format",
@@ -295,8 +306,15 @@ fn describe_tool(name: &str, input: &Value) -> String {
     }
 }
 
+/// Usage belongs to a Claude account: profiles with their own Claude keep their own bars, and
+/// profiles that share this computer's Claude share its bars.
 fn usage_file(app: &AppHandle) -> Option<PathBuf> {
-    Some(app.path().app_data_dir().ok()?.join("usage.json"))
+    let profile = app.state::<Profiles>().current(app)?;
+    let dir = match profiles::claude_dir(app, &profile) {
+        Some(_) => profiles::profile_dir(app, &profile.id).ok()?,
+        None => app.path().app_data_dir().ok()?,
+    };
+    Some(dir.join("usage.json"))
 }
 
 fn save_usage(app: &AppHandle, usage: &Usage) {
