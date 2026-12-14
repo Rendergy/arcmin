@@ -429,6 +429,7 @@ impl Helpers {
             "--mcp-config",
         ]);
         cmd.arg(starchart::mcp_config(app, project_id, helper_id)?);
+        crate::settings::get(app).claude_args(&mut cmd, false);
         cmd.arg("--append-system-prompt");
         cmd.arg(persona(&helper.name, &project, helper.specialty.as_deref()));
         if let Some(session) = &helper.session {
@@ -659,6 +660,20 @@ impl Helpers {
         for run in runs.values_mut().filter(|r| r.project == project) {
             let line = json!({ "type": "control_request", "request_id": format!("mode{:x}", nanos()), "request": { "subtype": "set_permission_mode", "mode": mode } });
             let _ = writeln!(run.stdin, "{line}").and_then(|_| run.stdin.flush());
+        }
+    }
+
+    /// Stop helpers that are waiting for their next message, so their next start picks up new
+    /// settings. Their conversations carry on where they left off.
+    pub fn stop_idle(&self) {
+        if let Ok(mut runs) = self.runs.lock() {
+            runs.retain(|_, run| {
+                if run.busy {
+                    return true;
+                }
+                let _ = run.child.kill();
+                false
+            });
         }
     }
 

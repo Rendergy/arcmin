@@ -1,10 +1,14 @@
 mod helpers;
+mod images;
 mod kepler;
 mod profiles;
 mod projects;
+mod settings;
 mod starchart;
 
 use helpers::{Chat, Helper, HelperView, Helpers};
+use images::{Images, Picture};
+use settings::Settings;
 use kepler::{Kepler, Usage};
 use profiles::{AuthState, ClaudeLink, ClaudeStatus, Profile, Profiles};
 use projects::{Kind, OpenWindow, Project, Projects, Stage, Trust};
@@ -237,6 +241,138 @@ pub fn kepler_tools_server(args: &[String]) {
     starchart::serve_kepler(args);
 }
 
+// ---------- Settings ----------
+
+#[derive(serde::Serialize)]
+struct SettingsView {
+    #[serde(flatten)]
+    settings: Settings,
+    /// Where new project folders go, spelled out.
+    projects_folder_shown: String,
+}
+
+fn settings_view(app: &AppHandle, settings: Settings) -> SettingsView {
+    let shown = settings
+        .projects_folder
+        .clone()
+        .or_else(|| projects::default_projects_folder(app).ok().map(|p| p.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    SettingsView { settings, projects_folder_shown: shown }
+}
+
+#[tauri::command]
+fn settings_get(app: AppHandle) -> SettingsView {
+    settings_view(&app, settings::get(&app))
+}
+
+/// Save settings. Kepler and resting helpers restart on their next message (their conversations
+/// carry on), so a new model or effort applies right away.
+#[tauri::command]
+fn settings_set(app: AppHandle, kepler: State<'_, Kepler>, helpers: State<'_, Helpers>, settings: Settings) -> Result<SettingsView, String> {
+    let before = settings::get(&app);
+    let saved = settings::set(&app, settings)?;
+    if (before.kepler_model, before.kepler_effort, before.own_connectors) != (saved.kepler_model.clone(), saved.kepler_effort.clone(), saved.own_connectors) {
+        kepler.stop();
+    }
+    if (before.helper_model, before.helper_effort, before.own_connectors) != (saved.helper_model.clone(), saved.helper_effort.clone(), saved.own_connectors) {
+        helpers.stop_idle();
+    }
+    Ok(settings_view(&app, saved))
+}
+
+#[tauri::command]
+async fn settings_pick_projects_folder(app: AppHandle) -> Result<Option<SettingsView>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let Some(chosen) = app.dialog().file().set_title("Where should new projects go?").blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let folder = chosen.into_path().map_err(|_| "Couldn't open that folder.".to_string())?;
+        let mut s = settings::get(&app);
+        s.projects_folder = Some(folder.to_string_lossy().into_owned());
+        settings::set(&app, s).map(|s| Some(settings_view(&app, s)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------- Image Studio ----------
+
+#[tauri::command]
+fn images_status(app: AppHandle, images: State<'_, Images>) -> Result<images::Status, String> {
+    images.status(&app)
+}
+
+#[tauri::command]
+fn images_download(app: AppHandle, images: State<'_, Images>) -> Result<(), String> {
+    images.download(&app)
+}
+
+#[tauri::command]
+fn images_pause(images: State<'_, Images>) {
+    images.pause_download();
+}
+
+#[tauri::command]
+fn images_remove_model(app: AppHandle, images: State<'_, Images>) -> Result<(), String> {
+    images.remove_model(&app)
+}
+
+#[tauri::command]
+fn images_list(app: AppHandle, images: State<'_, Images>) -> Result<Vec<Picture>, String> {
+    images.list(&app)
+}
+
+#[tauri::command]
+fn image_make(app: AppHandle, images: State<'_, Images>, prompt: String, width: u32, height: u32, seed: Option<i64>) -> Result<(), String> {
+    images.make(&app, &prompt, width, height, seed)
+}
+
+#[tauri::command]
+fn image_stop(images: State<'_, Images>) {
+    images.stop_making();
+}
+
+#[tauri::command]
+fn image_delete(app: AppHandle, images: State<'_, Images>, id: String) -> Result<(), String> {
+    images.delete(&app, &id)
+}
+
+/// Show a picture (or, with no id, the pictures folder) in the file explorer.
+#[tauri::command]
+fn image_show(app: AppHandle, images: State<'_, Images>, id: Option<String>) -> Result<(), String> {
+    match id {
+        Some(id) => app.opener().reveal_item_in_dir(images.path_of(&app, &id)?).map_err(|e| e.to_string()),
+        None => {
+            let folder = images.status(&app)?;
+            let folder = serde_json::to_value(folder).ok().and_then(|v| v["folder"].as_str().map(str::to_string)).unwrap_or_default();
+            app.opener().open_path(folder, None::<&str>).map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// Save a copy of a picture wherever the user picks.
+#[tauri::command]
+async fn image_save_copy(app: AppHandle, id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        use tauri_plugin_dialog::DialogExt;
+        let from = app.state::<Images>().path_of(&app, &id)?;
+        let Some(to) = app.dialog().file().set_title("Save a copy").set_file_name("arcmin-picture.png").add_filter("Picture", &["png"]).blocking_save_file() else {
+            return Ok(false);
+        };
+        let to = to.into_path().map_err(|_| "Couldn't save there.".to_string())?;
+        std::fs::copy(from, to).map(|_| true).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn image_polish(app: AppHandle, idea: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || images::polish(&app, &idea)).await.map_err(|e| e.to_string())?
+}
+
 // ---------- Small things ----------
 
 /// Open a web link in the user's browser instead of inside Arcmin's window.
@@ -258,6 +394,7 @@ pub fn run() {
         .manage(Projects::default())
         .manage(Helpers::default())
         .manage(StarChart::default())
+        .manage(Images::default())
         .invoke_handler(tauri::generate_handler![
             kepler_send,
             kepler_stop,
@@ -291,6 +428,20 @@ pub fn run() {
             system_get,
             suggestion_answer,
             suggestions_offer,
+            settings_get,
+            settings_set,
+            settings_pick_projects_folder,
+            images_status,
+            images_download,
+            images_pause,
+            images_remove_model,
+            images_list,
+            image_make,
+            image_stop,
+            image_delete,
+            image_show,
+            image_save_copy,
+            image_polish,
             open_link
         ])
         .run(tauri::generate_context!())

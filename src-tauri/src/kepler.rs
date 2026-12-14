@@ -201,6 +201,7 @@ fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     cmd.args(["--disallowedTools", "AskUserQuestion", "Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell"]);
     cmd.args(["--allowedTools", "mcp__arcmin", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "--mcp-config"]);
     cmd.arg(&config_file);
+    crate::settings::get(app).claude_args(&mut cmd, true);
     if let Some(session) = &inner.session {
         cmd.args(["--resume", session]);
     }

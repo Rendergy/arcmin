@@ -21,3 +21,6 @@ xcap = "0.10.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 base64 = "0.23.1"
 tauri-plugin-dialog = "2"
+ureq = "3"
+sha2 = "0.11.3"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

@@ -300,7 +300,8 @@ impl StarChart {
         let system = match read(&file) {
             Some(s) => s,
             None => {
-                let s = System::new((nanos() % (1u128 << 52)) as u64);
+                let mut s = System::new((nanos() % (1u128 << 52)) as u64);
+                s.offer_suggestions = crate::settings::get(app).suggestions;
                 let _ = std::fs::write(&file, serde_json::to_string_pretty(&s).unwrap_or_default());
                 s
             }

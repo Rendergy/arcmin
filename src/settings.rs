@@ -1,0 +1,285 @@
+//! Settings: what people change, as clickable choices. Every change saves right away.
+
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::images;
+use crate::tauri;
+use crate::welcome::Profile;
+use crate::{Nav, Page};
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Settings {
+    pub helper_model: String,
+    pub helper_effort: String,
+    pub kepler_model: String,
+    pub kepler_effort: String,
+    pub default_trust: String,
+    pub suggestions: bool,
+    pub own_connectors: bool,
+    pub motion: String,
+    pub projects_folder: Option<String>,
+    #[serde(default)]
+    pub projects_folder_shown: String,
+}
+
+#[derive(Serialize)]
+struct SetArgs<'a> {
+    settings: &'a Settings,
+}
+
+/// Load the settings, then let the page follow the motion choice.
+pub fn apply_motion(less: bool) {
+    if let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+        let _ = root.class_list().toggle_with_force("less-motion", less);
+    }
+}
+
+pub fn load_motion() {
+    leptos::task::spawn_local(async move {
+        if let Ok(s) = tauri::call::<_, Settings>("settings_get", &()).await {
+            apply_motion(s.motion == "less");
+        }
+    });
+}
+
+const MODELS: [(&str, &str, &str); 5] = [
+    ("default", "Claude's pick", "Whatever Claude Code would use on its own"),
+    ("opus", "Opus", "The smartest for most work. The best all-rounder"),
+    ("sonnet", "Sonnet", "Quick and capable, and lighter on your limits"),
+    ("haiku", "Haiku", "The fastest and lightest, for simple jobs"),
+    ("fable", "Fable", "The most capable Claude, but it uses your limits fastest"),
+];
+
+const EFFORTS: [(&str, &str, &str); 6] = [
+    ("default", "Claude's pick", "The usual amount of thinking"),
+    ("low", "Quick", "Answers fast and thinks briefly"),
+    ("medium", "Normal", "A steady balance of speed and care"),
+    ("high", "Careful", "Thinks things through before acting"),
+    ("xhigh", "Thorough", "Extra care for tricky work"),
+    ("max", "Deepest", "Thinks as long as it needs. Slowest, and uses the most"),
+];
+
+const TRUST: [(&str, &str, &str); 3] = [
+    ("ask", "Ask me first", "Helpers ask before changing files or running commands"),
+    ("edits", "Edit freely", "Helpers change files on their own and ask before running commands"),
+    ("auto", "Auto", "Helpers decide for themselves what's safe, and ask only about risky steps"),
+];
+
+const ON_OFF: [(&str, &str, &str); 2] = [("on", "On", ""), ("off", "Off", "")];
+
+/// A row of choices, with a line under it explaining the one picked.
+#[component]
+fn Choice(label: &'static str, options: &'static [(&'static str, &'static str, &'static str)], value: Signal<String>, on_pick: Callback<String>) -> impl IntoView {
+    let hint = move || {
+        let v = value.get();
+        options.iter().find(|o| o.0 == v).map(|o| o.2).unwrap_or("")
+    };
+    view! {
+        <div class="setting">
+            <p class="setting-label">{label}</p>
+            <div class="setting-options">
+                {options
+                    .iter()
+                    .map(|&(key, name, _)| {
+                        view! {
+                            <button class="setting-option" class:active=move || value.get() == key on:click=move |_| on_pick.run(key.to_string())>
+                                {name}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+            <Show when=move || !hint().is_empty()>
+                <p class="setting-hint">{hint}</p>
+            </Show>
+        </div>
+    }
+}
+
+#[component]
+pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
+    let nav = use_context::<Nav>().expect("Nav");
+    let settings = RwSignal::new(None::<Settings>);
+    let saved = RwSignal::new(0u32);
+    let problem = RwSignal::new(None::<String>);
+    let studio = RwSignal::new(None::<images::Status>);
+    let confirm_remove = RwSignal::new(false);
+
+    leptos::task::spawn_local(async move {
+        if let Ok(s) = tauri::call::<_, Settings>("settings_get", &()).await {
+            settings.set(Some(s));
+        }
+    });
+    let load_studio = move || {
+        leptos::task::spawn_local(async move {
+            if let Ok(s) = tauri::call::<_, images::Status>("images_status", &()).await {
+                studio.set(Some(s));
+            }
+        });
+    };
+    load_studio();
+
+    let save = move |change: Box<dyn FnOnce(&mut Settings)>| {
+        let Some(mut next) = settings.get_untracked() else { return };
+        change(&mut next);
+        settings.set(Some(next.clone()));
+        apply_motion(next.motion == "less");
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, Settings>("settings_set", &SetArgs { settings: &next }).await {
+                Ok(s) => {
+                    settings.set(Some(s));
+                    problem.set(None);
+                    saved.update(|n| *n += 1);
+                }
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+
+    let field = move |get: fn(&Settings) -> String| Signal::derive(move || settings.with(|s| s.as_ref().map(get).unwrap_or_default()));
+    let pick = move |set: fn(&mut Settings, String)| Callback::new(move |v: String| save(Box::new(move |s| set(s, v))));
+    let yes_no = |b: bool| if b { "on".to_string() } else { "off".to_string() };
+
+    let pick_folder = move || {
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, Option<Settings>>("settings_pick_projects_folder", &()).await {
+                Ok(Some(s)) => {
+                    settings.set(Some(s));
+                    saved.update(|n| *n += 1);
+                }
+                Ok(None) => {}
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+
+    let remove_model = move || {
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, ()>("images_remove_model", &()).await {
+                Ok(()) => confirm_remove.set(false),
+                Err(e) => problem.set(Some(e)),
+            }
+            load_studio();
+        });
+    };
+
+    let claude_line = match profile.claude.as_str() {
+        "own" => "Uses its own Claude sign-in",
+        _ => "Uses the Claude account signed in on this computer",
+    };
+
+    view! {
+        <section class="settings-page">
+            <header class="settings-head">
+                <h1>"Settings"</h1>
+                <p>
+                    "Changes save as you go."
+                    {move || (saved.get() > 0).then(|| view! { <span class="saved-pop" data-n=saved.get().to_string()>"Saved"</span> })}
+                </p>
+            </header>
+            {move || problem.get().map(|p| view! { <p class="studio-problem">{p}</p> })}
+            <Show when=move || settings.with(|s| s.is_some())>
+                <div class="settings-grid">
+                    <div class="settings-card glass">
+                        <h2>"Helpers"</h2>
+                        <p class="settings-sub">"The crew that builds inside your projects."</p>
+                        <Choice label="Brain" options=&MODELS value=field(|s| s.helper_model.clone()) on_pick=pick(|s, v| s.helper_model = v) />
+                        <Choice label="Effort" options=&EFFORTS value=field(|s| s.helper_effort.clone()) on_pick=pick(|s, v| s.helper_effort = v) />
+                        <Choice label="New projects start with" options=&TRUST value=field(|s| s.default_trust.clone()) on_pick=pick(|s, v| s.default_trust = v) />
+                        <Choice
+                            label="Idea rockets in new projects"
+                            options=&ON_OFF
+                            value=Signal::derive(move || settings.with(|s| s.as_ref().map(|s| yes_no(s.suggestions)).unwrap_or_default()))
+                            on_pick=pick(|s, v| s.suggestions = v == "on")
+                        />
+                    </div>
+                    <div class="settings-card glass">
+                        <h2>"Kepler"</h2>
+                        <p class="settings-sub">"Your guide on the Dashboard Manager, who plans and sets up projects."</p>
+                        <Choice label="Brain" options=&MODELS value=field(|s| s.kepler_model.clone()) on_pick=pick(|s, v| s.kepler_model = v) />
+                        <Choice label="Effort" options=&EFFORTS value=field(|s| s.kepler_effort.clone()) on_pick=pick(|s, v| s.kepler_effort = v) />
+                        <div class="setting">
+                            <p class="setting-label">"Your Claude add-ons"</p>
+                            <p class="setting-hint">"Let Kepler and helpers use the connectors set up in your own Claude, like Roblox Studio or a docs service."</p>
+                            <div class="setting-options">
+                                {[("on", "Use them"), ("off", "Leave them out")]
+                                    .into_iter()
+                                    .map(|(key, name)| {
+                                        view! {
+                                            <button
+                                                class="setting-option"
+                                                class:active=move || settings.with(|s| s.as_ref().map(|s| yes_no(s.own_connectors)).unwrap_or_default()) == key
+                                                on:click=move |_| save(Box::new(move |s| s.own_connectors = key == "on"))
+                                            >
+                                                {name}
+                                            </button>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="settings-card glass">
+                        <h2>"Projects"</h2>
+                        <div class="setting">
+                            <p class="setting-label">"New project folders go in"</p>
+                            <p class="setting-path">{move || settings.with(|s| s.as_ref().map(|s| s.projects_folder_shown.clone()).unwrap_or_default())}</p>
+                            <div class="setting-options">
+                                <button class="setting-option" on:click=move |_| pick_folder()>"Change…"</button>
+                                <Show when=move || settings.with(|s| s.as_ref().and_then(|s| s.projects_folder.clone()).is_some())>
+                                    <button class="setting-option" on:click=move |_| save(Box::new(|s| s.projects_folder = None))>"Use Documents again"</button>
+                                </Show>
+                            </div>
+                        </div>
+                        <h2 class="settings-gap">"Look and feel"</h2>
+                        <Choice
+                            label="Motion"
+                            options=&[("full", "Full", "Everything drifts, glows and glides"), ("less", "Less", "Calmer screens with fewer moving parts")]
+                            value=field(|s| s.motion.clone())
+                            on_pick=pick(|s, v| s.motion = v)
+                        />
+                    </div>
+                    <div class="settings-card glass">
+                        <h2>"Image Studio"</h2>
+                        {move || studio.get().map(|st| {
+                            let line = if st.ready {
+                                format!("Downloaded and ready · {:.1} GB on this computer", st.total / 1e9)
+                            } else if st.have > 0.0 {
+                                format!("Partly downloaded · {:.1} of {:.1} GB", st.have / 1e9, st.total / 1e9)
+                            } else {
+                                format!("Not downloaded yet · needs {:.1} GB", st.total / 1e9)
+                            };
+                            let has_files = st.have > 0.0;
+                            view! {
+                                <p class="settings-sub">{line}</p>
+                                <div class="setting-options">
+                                    <button class="setting-option" on:click=move |_| nav.page.set(Page::ImageStudio)>"Open Image Studio"</button>
+                                    <button class="setting-option" on:click=move |_| images::show_folder()>"Open the pictures folder"</button>
+                                    {has_files.then(|| view! {
+                                        <button class="setting-option" on:click=move |_| confirm_remove.set(true)>"Remove the picture model"</button>
+                                    })}
+                                </div>
+                                <Show when=move || confirm_remove.get()>
+                                    <div class="lightbox-confirm">
+                                        <span>"Remove the picture model? Your pictures stay. You can download it again later."</span>
+                                        <button class="danger-button" on:click=move |_| remove_model()>"Remove"</button>
+                                        <button class="link-button" on:click=move |_| confirm_remove.set(false)>"Keep it"</button>
+                                    </div>
+                                </Show>
+                            }
+                        })}
+                        <h2 class="settings-gap">"Account"</h2>
+                        <p class="settings-name">{format!("{} {}", profile.first, profile.last)}</p>
+                        <p class="settings-sub">{profile.email.clone()}</p>
+                        <p class="settings-sub">{claude_line}</p>
+                        <div class="setting-options">
+                            <button class="setting-option" on:click=move |_| on_sign_out.run(())>"Sign out"</button>
+                        </div>
+                        <p class="settings-about">"Arcmin 0.1.0 · open source under the MIT license"</p>
+                    </div>
+                </div>
+            </Show>
+        </section>
+    }
+}

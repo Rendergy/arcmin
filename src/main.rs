@@ -1,7 +1,9 @@
 mod board;
+mod images;
 mod kepler;
 mod markdown;
 mod project;
+mod settings;
 mod sky;
 mod system;
 mod tauri;
@@ -22,8 +24,8 @@ pub(crate) enum Page {
 const PAGES: [(Page, &str, bool); 4] = [
     (Page::DashboardManager, "Dashboard Manager", true),
     (Page::Projects, "Projects", true),
-    (Page::ImageStudio, "Image Studio", false),
-    (Page::Settings, "Settings", false),
+    (Page::ImageStudio, "Image Studio", true),
+    (Page::Settings, "Settings", true),
 ];
 
 #[component]
@@ -90,6 +92,8 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
     let page = RwSignal::new(Page::DashboardManager);
     provide_context(Nav { page, kepler_ask: RwSignal::new(None), open_project: RwSignal::new(None) });
     let menu_open = RwSignal::new(false);
+    settings::load_motion();
+    let settings_profile = profile.clone();
 
     view! {
         <div class="app">
@@ -137,10 +141,14 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
                 <div class="page-slot" style:display=move || if page.get() == Page::DashboardManager { "contents" } else { "none" }>
                     <kepler::DashboardManager />
                 </div>
+                // Image Studio stays put too, so a picture keeps painting while you look elsewhere.
+                <div class="page-slot" style:display=move || if page.get() == Page::ImageStudio { "contents" } else { "none" }>
+                    <images::ImageStudio />
+                </div>
                 {move || match page.get() {
-                    Page::DashboardManager => ().into_any(),
                     Page::Projects => view! { <board::Board /> }.into_any(),
-                    _ => view! { <div class="soon-page">"Coming soon"</div> }.into_any(),
+                    Page::Settings => view! { <settings::SettingsPage profile=settings_profile.clone() on_sign_out=on_sign_out /> }.into_any(),
+                    _ => ().into_any(),
                 }}
             </main>
             <usage::UsageBars />

@@ -174,7 +174,7 @@ impl Projects {
                 shot_at: None,
                 window: None,
                 folder: None,
-                trust: Trust::Ask,
+                trust: crate::settings::get(app).default_trust,
                 brief: None,
                 features: Vec::new(),
             };
@@ -367,12 +367,16 @@ pub fn open_windows() -> Result<Vec<OpenWindow>, String> {
 }
 
 /// A new, empty folder for a project, in Documents/Arcmin Projects, named after it.
+/// Where project folders go unless Settings says otherwise: Documents/Arcmin Projects.
+pub fn default_projects_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().document_dir().map_err(|_| "Couldn't find your Documents folder.".to_string())?.join("Arcmin Projects"))
+}
+
 pub fn new_folder(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
-    let base = app
-        .path()
-        .document_dir()
-        .map_err(|_| "Couldn't find your Documents folder.".to_string())?
-        .join("Arcmin Projects");
+    let base = match crate::settings::get(app).projects_folder {
+        Some(folder) => PathBuf::from(folder),
+        None => default_projects_folder(app)?,
+    };
     let clean: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { ' ' })
