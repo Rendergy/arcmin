@@ -6,14 +6,9 @@
 <radialGradient id="teal" cx="60" cy="760" r="430" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0a8a92" stop-opacity="1"/><stop offset="1" stop-color="#0a8a92" stop-opacity="0"/></radialGradient>
 <radialGradient id="deep" cx="470" cy="900" r="360" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#10123f" stop-opacity="0.9"/><stop offset="1" stop-color="#10123f" stop-opacity="0"/></radialGradient>
 <radialGradient id="plum" cx="780" cy="900" r="360" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#3d0a86" stop-opacity="0.9"/><stop offset="1" stop-color="#3d0a86" stop-opacity="0"/></radialGradient>
-<mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
-<rect width="1024" height="1024" fill="black"/>
-<circle cx="512" cy="512" r="440" fill="white"/>
-<g fill="black"><path d="M -20 224 C 287 224 407 227.2 410 240 C 407 252.8 287 256 -20 256 Z"/><path d="M -20 355 C 256.9 355 364 358.6 367 373 C 364 387.4 256.9 391 -20 391 Z"/><path d="M -20 501 C 208.60000000000002 501 295 504.4 298 518 C 295 531.6 208.60000000000002 535 -20 535 Z"/><path d="M -20 647 C 179.9 647 254 650.2 257 663 C 254 675.8 179.9 679 -20 679 Z"/><path d="M 1044 264 C 764.3 264 656 267.2 653 280 C 656 292.8 764.3 296 1044 296 Z"/><path d="M 1044 399 C 825.2 399 743 402.6 740 417 C 743 431.4 825.2 435 1044 435 Z"/><path d="M 1044 515 C 803.5 515 712 518.4 709 532 C 712 545.6 803.5 549 1044 549 Z"/><path d="M 1044 638 C 841.3 638 766 641.2 763 654 C 766 666.8 841.3 670 1044 670 Z"/><path d="M 512 309 C 562 352 592 428 582 500 L 572 560 C 632 612 660 690 664 752 C 632 708 594 676 566 670 L 540 716 C 562 820 602 905 640 1010 L 384 1010 C 422 905 462 820 484 716 L 458 670 C 430 676 392 708 360 752 C 364 690 392 612 452 560 L 442 500 C 432 428 462 352 512 309 Z"/></g>
-<circle cx="512" cy="480" r="37" fill="white"/>
-</mask>
+<clipPath id="planet"><circle cx="512" cy="512" r="440"/></clipPath>
 </defs>
-<g mask="url(#cut)">
+<g clip-path="url(#planet)">
 <rect width="1024" height="1024" fill="#2b1890"/>
 <rect width="1024" height="1024" fill="url(#deep)"/>
 <rect width="1024" height="1024" fill="url(#plum)"/>
@@ -22,4 +17,6 @@
 <rect width="1024" height="1024" fill="url(#magenta)"/>
 <rect width="1024" height="1024" fill="url(#cyan)"/>
 </g>
+<g clip-path="url(#planet)" fill="#ffffff"><path d="M -20 224 C 287 224 407 227.2 410 240 C 407 252.8 287 256 -20 256 Z"/><path d="M -20 355 C 256.9 355 364 358.6 367 373 C 364 387.4 256.9 391 -20 391 Z"/><path d="M -20 501 C 208.60000000000002 501 295 504.4 298 518 C 295 531.6 208.60000000000002 535 -20 535 Z"/><path d="M -20 647 C 179.9 647 254 650.2 257 663 C 254 675.8 179.9 679 -20 679 Z"/><path d="M 1044 264 C 764.3 264 656 267.2 653 280 C 656 292.8 764.3 296 1044 296 Z"/><path d="M 1044 399 C 825.2 399 743 402.6 740 417 C 743 431.4 825.2 435 1044 435 Z"/><path d="M 1044 515 C 803.5 515 712 518.4 709 532 C 712 545.6 803.5 549 1044 549 Z"/><path d="M 1044 638 C 841.3 638 766 641.2 763 654 C 766 666.8 841.3 670 1044 670 Z"/><path fill-rule="evenodd" d="M 512 309 C 562 352 592 428 582 500 L 572 560 C 632 612 660 690 664 752 C 632 708 594 676 566 670 L 540 716 C 562 820 602 905 640 1010 L 384 1010 C 422 905 462 820 484 716 L 458 670 C 430 676 392 708 360 752 C 364 690 392 612 452 560 L 442 500 C 432 428 462 352 512 309 Z M 549 480 A 37 37 0 1 0 475 480 A 37 37 0 1 0 549 480 Z"/></g>
+<circle cx="512" cy="512" r="440" fill="none" stroke="#ffffff" stroke-width="14"/>
 </svg>
