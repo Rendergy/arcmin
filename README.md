@@ -12,4 +12,6 @@ Every project is a solar system. Open one, and a team of helpers (each a real Cl
 
 Status: early planning. Written in Rust. See [docs/PLAN.md](docs/PLAN.md).
 
+Licensed under the [MIT License](LICENSE).
+
 Arcmin is an independent project, not affiliated with or endorsed by Anthropic. It uses your own Claude Code install and sign-in.
