@@ -31,6 +31,7 @@ A desktop app that replaces Mochi Garden. You see projects instead of terminal s
   - Zoomed far out: the whole system in motion, each planet a small glowing dot in its own color.
   - Zooming in: more detail and color.
   - Zoomed all the way in: a slightly tilted 2.5D look (still drawn flat, not real 3D).
+  - No minimap or second view. All zooming happens in the one main view (the Star Chart). Scroll out to see the whole system as glowing dots, scroll in for detail.
 
 ## Our own Curator ("Stargazer", working name)
 
