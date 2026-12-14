@@ -23,6 +23,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::kepler;
 use crate::profiles::{self, Profiles};
 use crate::projects::Projects;
+use crate::starchart::{self, StarChart};
 
 const NAMES: [&str; 64] = [
     "Mia", "Leo", "Ava", "Noah", "Zoe", "Eli", "Nora", "Theo", "Ivy", "Owen", "Ruby", "Finn", "Luna", "Kai", "Hazel",
@@ -41,6 +42,9 @@ pub struct Helper {
     /// The Claude Code conversation to pick up again.
     #[serde(default)]
     pub session: Option<String>,
+    /// What the user hired them for, like "UI design".
+    #[serde(default)]
+    pub specialty: Option<String>,
 }
 
 /// A helper as the screen sees it: who, and what they're up to right now.
@@ -94,6 +98,8 @@ pub enum Out {
     Note { text: String },
     Done { is_error: bool, text: Option<String> },
     Problem { text: String },
+    /// The helper's specialty changed.
+    Specialty { text: String },
     Exit,
 }
 
@@ -108,6 +114,8 @@ struct Run {
     stdin: ChildStdin,
     busy: bool,
     pending: HashMap<String, Pending>,
+    /// Star Chart tool calls waiting to see whether they worked: tool use id -> (tool, input).
+    chart: HashMap<String, (String, Value)>,
 }
 
 #[derive(Default)]
@@ -147,7 +155,28 @@ fn chat_file(app: &AppHandle, project: &str, helper: &str) -> Result<PathBuf, St
 }
 
 /// Who a helper is, added to Claude Code's own instructions.
-fn persona(name: &str, project: &str) -> String {
+fn persona(name: &str, project: &crate::projects::Project, specialty: Option<&str>) -> String {
+    let mut extra = String::new();
+    match specialty {
+        Some(s) => extra.push_str(&format!(
+            "\n\nYou were hired for {s}. That's your specialty on this team: focus on work in that area and \
+leave other areas to teammates who have them (the Star Chart shows who does what). If the user asks for \
+something outside it, you can still help, and you can mention that hiring a helper for it is an option."
+        )),
+        None => extra.push_str(
+            "\n\nYou don't have a specialty yet. If the user gives you one, record it with set_specialty.",
+        ),
+    }
+    if let Some(brief) = &project.brief {
+        extra.push_str(&format!("\n\nThe plan the user made with Kepler, Arcmin's planner:\n{brief}"));
+        if !project.features.is_empty() {
+            extra.push_str("\nPlanned features:");
+            for f in &project.features {
+                extra.push_str(&format!("\n- {f}"));
+            }
+        }
+    }
+    let project = &project.name;
     format!(
         "You are {name}, one of the helpers building the project \"{project}\" inside Arcmin. Arcmin is a \
 desktop app where AI helpers build software projects for people, and many of them are visual thinkers \
@@ -170,7 +199,10 @@ click: end that message with a choices block and nothing after it, like this:
 Each line is one answer: a short label, then optionally a colon and a short detail. Give 2 to 6 \
 answers. Write <choices multi> instead when several can be picked together. Don't repeat the answers \
 as a list, and don't add an \"Other\" answer: Arcmin always lets the user type their own. Don't use the \
-AskUserQuestion tool; use the choices block instead."
+AskUserQuestion tool; use the choices block instead.
+
+{guide}{extra}",
+        guide = starchart::GUIDE
     )
 }
 
@@ -202,6 +234,17 @@ fn describe(name: &str, input: &Value) -> (String, Option<String>) {
         ),
         "TodoWrite" => ("Making a checklist".into(), None),
         "ExitPlanMode" => ("Finishing the plan".into(), None),
+        "mcp__starchart__star_chart" => ("Looking at the Star Chart".into(), None),
+        "mcp__starchart__claim_planet" => (
+            format!("Claiming the planet {}", input["name"].as_str().unwrap_or("")),
+            input["feature"].as_str().map(str::to_string),
+        ),
+        "mcp__starchart__finish_planet" => ("Finishing their planet".into(), input["summary"].as_str().map(str::to_string)),
+        "mcp__starchart__suggest" => ("Sending you an idea by rocket".into(), input["idea"].as_str().map(str::to_string)),
+        "mcp__starchart__set_specialty" => (
+            format!("Taking on {}", input["specialty"].as_str().unwrap_or("a specialty")),
+            None,
+        ),
         other => (format!("Using {}", other.trim_start_matches("mcp__").replace("__", ": ")), None),
     }
 }
@@ -242,7 +285,7 @@ impl Helpers {
     }
 
     /// Bring a new helper onto the project, with a name nobody on it has yet.
-    pub fn add(&self, app: &AppHandle, project: &str) -> Result<Helper, String> {
+    pub fn add(&self, app: &AppHandle, project: &str, specialty: Option<String>) -> Result<Helper, String> {
         let _g = self.files.lock().map_err(|_| "busy")?;
         let mut list = load(app, project)?;
         let seed = nanos();
@@ -258,6 +301,7 @@ impl Helpers {
             hue: ((seed / 7) % 360) as u16,
             created: now(),
             session: None,
+            specialty: specialty.map(|s| s.trim().chars().take(60).collect::<String>()).filter(|s| !s.is_empty()),
         };
         list.push(helper.clone());
         save(app, project, &list)?;
@@ -272,6 +316,7 @@ impl Helpers {
         list.retain(|h| h.id != helper);
         save(app, project, &list)?;
         let _ = std::fs::remove_file(chat_file(app, project, helper)?);
+        app.state::<StarChart>().helper_left(app, project, helper);
         Ok(())
     }
 
@@ -311,6 +356,22 @@ impl Helpers {
                 }
             }
         }
+    }
+
+    fn set_specialty(&self, app: &AppHandle, project: &str, helper: &str, specialty: &str) {
+        let specialty: String = specialty.trim().chars().take(60).collect();
+        if specialty.is_empty() {
+            return;
+        }
+        if let Ok(_g) = self.files.lock() {
+            if let Ok(mut list) = load(app, project) {
+                if let Some(h) = list.iter_mut().find(|h| h.id == helper) {
+                    h.specialty = Some(specialty.clone());
+                    let _ = save(app, project, &list);
+                }
+            }
+        }
+        let _ = app.emit("helper", Event { project: project.into(), helper: helper.into(), out: Out::Specialty { text: specialty } });
     }
 
     fn write(&self, helper: &str, line: &Value) -> Result<(), String> {
@@ -363,9 +424,13 @@ impl Helpers {
             "stdio",
             "--disallowedTools",
             "AskUserQuestion",
-            "--append-system-prompt",
+            "--allowedTools",
+            "mcp__starchart",
+            "--mcp-config",
         ]);
-        cmd.arg(persona(&helper.name, &project.name));
+        cmd.arg(starchart::mcp_config(app, project_id, helper_id)?);
+        cmd.arg("--append-system-prompt");
+        cmd.arg(persona(&helper.name, &project, helper.specialty.as_deref()));
         if let Some(session) = &helper.session {
             cmd.args(["--resume", session]);
         }
@@ -405,7 +470,7 @@ impl Helpers {
         self.runs
             .lock()
             .map_err(|_| "busy")?
-            .insert(helper_id.to_string(), Run { project: project_id.to_string(), child, stdin, busy: false, pending: HashMap::new() });
+            .insert(helper_id.to_string(), Run { project: project_id.to_string(), child, stdin, busy: false, pending: HashMap::new(), chart: HashMap::new() });
         Ok(())
     }
 
@@ -447,8 +512,17 @@ impl Helpers {
                                 emit(Out::Text { text: text.to_string() });
                             }
                         }
+                        "tool_use" if block["name"] == "ToolSearch" => {}
                         "tool_use" => {
-                            let (label, detail) = describe(block["name"].as_str().unwrap_or("a tool"), &block["input"]);
+                            let tool = block["name"].as_str().unwrap_or("a tool");
+                            if let (Some(short), Some(id)) = (tool.strip_prefix("mcp__starchart__"), block["id"].as_str()) {
+                                if let Ok(mut runs) = self.runs.lock() {
+                                    if let Some(run) = runs.get_mut(helper) {
+                                        run.chart.insert(id.to_string(), (short.to_string(), block["input"].clone()));
+                                    }
+                                }
+                            }
+                            let (label, detail) = describe(tool, &block["input"]);
                             save("tool", label.clone(), detail.clone(), None);
                             emit(Out::Tool { label, detail });
                         }
@@ -471,6 +545,23 @@ impl Helpers {
                 save("ask", label.clone(), detail.clone(), Some(request.clone()));
                 emit(Out::Ask { request, label, detail, can_always });
             }
+            // A Star Chart call that worked changes the solar system.
+            "user" if event["parent_tool_use_id"].is_null() => {
+                for block in event["message"]["content"].as_array().cloned().unwrap_or_default() {
+                    if block["type"] != "tool_result" || block["is_error"].as_bool().unwrap_or(false) {
+                        continue;
+                    }
+                    let Some(id) = block["tool_use_id"].as_str() else { continue };
+                    let call = self.runs.lock().ok().and_then(|mut r| r.get_mut(helper).and_then(|run| run.chart.remove(id)));
+                    match call {
+                        Some((tool, input)) if tool == "set_specialty" => {
+                            self.set_specialty(app, project, helper, input["specialty"].as_str().unwrap_or(""));
+                        }
+                        Some((tool, input)) => app.state::<StarChart>().apply(app, project, helper, name, &tool, &input),
+                        None => {}
+                    }
+                }
+            }
             "rate_limit_event" => kepler::record_usage(app, event),
             "result" => {
                 if let Ok(mut runs) = self.runs.lock() {
@@ -480,6 +571,13 @@ impl Helpers {
                     }
                 }
                 let is_error = event["is_error"].as_bool().unwrap_or(false);
+                // The work spent grows the helper's planet.
+                let usage = &event["usage"];
+                let tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens"]
+                    .iter()
+                    .map(|k| usage[*k].as_u64().unwrap_or(0))
+                    .sum();
+                app.state::<StarChart>().turn_done(app, project, helper, tokens, is_error);
                 let text = if is_error { event["result"].as_str().map(str::to_string) } else { None };
                 if let Some(t) = &text {
                     save("problem", t.clone(), None, None);

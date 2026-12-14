@@ -1,0 +1,687 @@
+//! The Star Chart: each project drawn as a solar system.
+//!
+//! Every project starts as one star of a random type. Each feature a helper builds is a planet,
+//! and the helper designs that planet itself (name, type, color, distance, gravity, habitable or
+//! not). A planet grows with the work spent on it. The system's age is counted in orbits (one
+//! for each finished stretch of work) and a habitability meter shows how healthy the build is.
+//!
+//! Helpers use the Star Chart through a tiny tool server (MCP) that is Arcmin itself, started as
+//! `arcmin --star-chart <system.json> <helper>`. The server only reads; Arcmin's app records a
+//! claim once it sees that the tool call worked, so there is only ever one writer.
+//!
+//! The star types follow how astronomers sort real planetary systems: "Similar" (Normal here),
+//! where neighbors are alike in size; Ordered, where planets grow larger the farther out they
+//! are; Anti-Ordered, where they shrink; and Mixed, with no pattern. Binary and Multi-Star
+//! systems have more than one sun, and now and then a project gets a Collapsed star: a black hole.
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::profiles::{self, Profiles};
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum StarKind {
+    Normal,
+    Ordered,
+    AntiOrdered,
+    Mixed,
+    Binary,
+    Multi,
+    Collapsed,
+}
+
+impl StarKind {
+    fn roll(seed: u64) -> StarKind {
+        // Out of 100: Collapsed is the rare one.
+        match seed % 100 {
+            0..=25 => StarKind::Normal,
+            26..=41 => StarKind::Ordered,
+            42..=55 => StarKind::AntiOrdered,
+            56..=71 => StarKind::Mixed,
+            72..=85 => StarKind::Binary,
+            86..=94 => StarKind::Multi,
+            _ => StarKind::Collapsed,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            StarKind::Normal => "Normal (neighboring planets are alike in size)",
+            StarKind::Ordered => "Ordered (planets grow larger the farther out they orbit)",
+            StarKind::AntiOrdered => "Anti-Ordered (planets get smaller the farther out they orbit)",
+            StarKind::Mixed => "Mixed (planet sizes follow no pattern)",
+            StarKind::Binary => "Binary (two suns orbiting each other)",
+            StarKind::Multi => "Multi-Star (three suns)",
+            StarKind::Collapsed => "Collapsed (a black hole at the center)",
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Planet {
+    pub id: String,
+    /// The helper building it, and their name (kept after they go home).
+    pub helper: String,
+    pub builder: String,
+    pub name: String,
+    /// The feature it stands for, in plain words.
+    pub feature: String,
+    /// rocky, ocean, gas, ice, lava, desert, ringed or crystal.
+    pub kind: String,
+    /// A color like #7fd4ff.
+    pub color: String,
+    /// 1 (close to the star) to 10 (far out).
+    pub distance: u8,
+    /// low, medium or high.
+    pub gravity: String,
+    pub habitable: bool,
+    #[serde(default)]
+    pub tokens: u64,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub created: u64,
+}
+
+/// An idea a helper offered, flown in on a rocket.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Suggestion {
+    pub id: String,
+    pub helper: String,
+    pub builder: String,
+    pub idea: String,
+    #[serde(default)]
+    pub why: Option<String>,
+    /// open, yes or no.
+    pub state: String,
+    pub created: u64,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct System {
+    pub star: StarKind,
+    pub seed: u64,
+    #[serde(default)]
+    pub orbits: u64,
+    /// Stretches of work that ended well, and ones that ended in an error.
+    #[serde(default)]
+    pub good: u64,
+    #[serde(default)]
+    pub bad: u64,
+    /// The latest health a helper reported when finishing a planet, 0-100.
+    #[serde(default)]
+    pub health: Option<u8>,
+    #[serde(default)]
+    pub planets: Vec<Planet>,
+    #[serde(default)]
+    pub suggestions: Vec<Suggestion>,
+    #[serde(default = "yes")]
+    pub offer_suggestions: bool,
+    /// The features Kepler planned with the user; helpers pick from these.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+impl System {
+    fn new(seed: u64) -> System {
+        System {
+            star: StarKind::roll(seed),
+            seed,
+            orbits: 0,
+            good: 0,
+            bad: 0,
+            health: None,
+            planets: Vec::new(),
+            suggestions: Vec::new(),
+            offer_suggestions: true,
+            features: Vec::new(),
+        }
+    }
+
+    /// How healthy the build is, 0-100: what helpers last reported, pulled down by errors.
+    pub fn habitability(&self) -> u8 {
+        let finished = self.planets.iter().filter(|p| p.done).count() as f64;
+        let base = match self.health {
+            Some(h) => h as f64,
+            None if self.planets.is_empty() => 20.0,
+            None => (35.0 + finished * 10.0).min(80.0),
+        };
+        let ratio = (self.good as f64 + 1.0) / ((self.good + self.bad) as f64 + 1.0);
+        (base * (0.6 + 0.4 * ratio)).round().clamp(0.0, 100.0) as u8
+    }
+
+    fn active(&self, helper: &str) -> Option<&Planet> {
+        self.planets.iter().find(|p| p.helper == helper && !p.done)
+    }
+
+    /// The chart as text, for helpers. `team` is every helper's (id, name, specialty).
+    fn describe(&self, me: &str, team: &[(String, String, Option<String>)]) -> String {
+        let mut out = format!(
+            "Star: {}\nAge: {} orbits\nHabitability: {}%\n",
+            self.star.label(),
+            self.orbits,
+            self.habitability()
+        );
+        if self.planets.is_empty() {
+            out.push_str("\nNo planets yet. Claim the first one with claim_planet before you start building a feature.\n");
+        } else {
+            out.push_str("\nPlanets (distance 1 is closest to the star):\n");
+            let mut planets: Vec<&Planet> = self.planets.iter().collect();
+            planets.sort_by_key(|p| p.distance);
+            for p in planets {
+                let who = if p.helper == me { "you".to_string() } else { p.builder.clone() };
+                let state = if p.done {
+                    format!("finished{}", p.summary.as_ref().map(|s| format!(": {s}")).unwrap_or_default())
+                } else {
+                    "being built".to_string()
+                };
+                out.push_str(&format!(
+                    "- {} ({} {}, distance {}, {} gravity, {}) by {}, {}. Feature: {}\n",
+                    p.name,
+                    p.color,
+                    p.kind,
+                    p.distance,
+                    p.gravity,
+                    if p.habitable { "habitable" } else { "not habitable" },
+                    who,
+                    state,
+                    p.feature
+                ));
+            }
+        }
+        let open: Vec<&String> = self
+            .features
+            .iter()
+            .filter(|f| !self.planets.iter().any(|p| p.feature.eq_ignore_ascii_case(f) || f.to_lowercase().contains(&p.name.to_lowercase())))
+            .collect();
+        if !open.is_empty() {
+            out.push_str("\nPlanned features nobody has claimed yet (from the plan made with the user):\n");
+            for f in open {
+                out.push_str(&format!("- {f}\n"));
+            }
+        }
+        if !team.is_empty() {
+            out.push_str("\nThe team:\n");
+            for (id, name, specialty) in team {
+                let who = if id == me { format!("{name} (you)") } else { name.clone() };
+                out.push_str(&format!("- {who}: {}\n", specialty.as_deref().unwrap_or("no specialty yet")));
+            }
+        }
+        if let Some(p) = self.active(me) {
+            out.push_str(&format!("\nYou're building {} right now. Call finish_planet when it works.\n", p.name));
+        }
+        if !self.offer_suggestions {
+            out.push_str("\nThe user turned rocket suggestions off for now.\n");
+        }
+        out
+    }
+}
+
+/// The view the screen gets: the system plus its habitability.
+#[derive(Serialize)]
+pub struct SystemView {
+    #[serde(flatten)]
+    pub system: System,
+    pub habitability: u8,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn nanos() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+}
+
+fn read(file: &Path) -> Option<System> {
+    std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+pub fn system_file(app: &AppHandle, project: &str) -> Result<PathBuf, String> {
+    let profile = app.state::<Profiles>().current(app).ok_or("Please sign in first.")?;
+    let dir = profiles::profile_dir(app, &profile.id)?.join("projects").join(project);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("system.json"))
+}
+
+fn text(input: &Value, key: &str, max: usize) -> String {
+    input[key].as_str().unwrap_or("").trim().chars().take(max).collect()
+}
+
+const KINDS: [&str; 8] = ["rocky", "ocean", "gas", "ice", "lava", "desert", "ringed", "crystal"];
+
+fn clean_color(c: &str) -> Option<String> {
+    let hex = c.trim().trim_start_matches('#');
+    (hex.len() == 6 && hex.chars().all(|ch| ch.is_ascii_hexdigit())).then(|| format!("#{}", hex.to_ascii_lowercase()))
+}
+
+/// Check a claim; the problem in plain words if it can't be made.
+fn check_claim(system: &System, helper: &str, input: &Value) -> Result<(), String> {
+    if let Some(p) = system.active(helper) {
+        return Err(format!("You're still building {}. Call finish_planet when it works, then claim the next one.", p.name));
+    }
+    let name = text(input, "name", 40);
+    if name.is_empty() {
+        return Err("Give the planet a name.".into());
+    }
+    if system.planets.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+        return Err(format!("There's already a planet called {name}. Pick another name."));
+    }
+    if text(input, "feature", 200).is_empty() {
+        return Err("Say which feature the planet stands for.".into());
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct StarChart {
+    lock: Mutex<()>,
+    /// Planets each helper has worked on since their last stretch of work ended, so the work
+    /// can be shared out between them: (project, helper) -> planet ids.
+    touched: Mutex<std::collections::HashMap<(String, String), Vec<String>>>,
+}
+
+impl StarChart {
+    pub fn get(&self, app: &AppHandle, project: &str) -> Result<SystemView, String> {
+        let _g = self.lock.lock().map_err(|_| "busy")?;
+        let file = system_file(app, project)?;
+        let system = match read(&file) {
+            Some(s) => s,
+            None => {
+                let s = System::new((nanos() % (1u128 << 52)) as u64);
+                let _ = std::fs::write(&file, serde_json::to_string_pretty(&s).unwrap_or_default());
+                s
+            }
+        };
+        let habitability = system.habitability();
+        Ok(SystemView { system, habitability })
+    }
+
+    fn edit<R>(&self, app: &AppHandle, project: &str, f: impl FnOnce(&mut System) -> R) -> Result<R, String> {
+        let _g = self.lock.lock().map_err(|_| "busy")?;
+        let file = system_file(app, project)?;
+        let mut system = read(&file).unwrap_or_else(|| System::new((nanos() % (1u128 << 52)) as u64));
+        let out = f(&mut system);
+        std::fs::write(&file, serde_json::to_string_pretty(&system).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let _ = app.emit("system", json!({ "project": project }));
+        Ok(out)
+    }
+
+    /// A star chart tool call that worked: record what it did.
+    fn touch(&self, project: &str, helper: &str, planet: &str) {
+        if let Ok(mut t) = self.touched.lock() {
+            let list = t.entry((project.to_string(), helper.to_string())).or_default();
+            if !list.iter().any(|p| p == planet) {
+                list.push(planet.to_string());
+            }
+        }
+    }
+
+    pub fn apply(&self, app: &AppHandle, project: &str, helper: &str, builder: &str, tool: &str, input: &Value) {
+        let touched = self.edit(app, project, |s| match tool {
+            "claim_planet" => {
+                if check_claim(s, helper, input).is_err() {
+                    return None;
+                }
+                let kind = text(input, "type", 20).to_lowercase();
+                let gravity = text(input, "gravity", 10).to_lowercase();
+                s.planets.push(Planet {
+                    id: format!("p{:x}", nanos()),
+                    helper: helper.to_string(),
+                    builder: builder.to_string(),
+                    name: text(input, "name", 40),
+                    feature: text(input, "feature", 200),
+                    kind: if KINDS.contains(&kind.as_str()) { kind } else { "rocky".into() },
+                    color: clean_color(input["color"].as_str().unwrap_or("")).unwrap_or_else(|| "#8fb8ff".into()),
+                    distance: input["distance"].as_u64().unwrap_or(5).clamp(1, 10) as u8,
+                    gravity: if ["low", "medium", "high"].contains(&gravity.as_str()) { gravity } else { "medium".into() },
+                    habitable: input["habitable"].as_bool().unwrap_or(false),
+                    tokens: 0,
+                    done: false,
+                    summary: None,
+                    created: now(),
+                });
+                s.planets.last().map(|p| p.id.clone())
+            }
+            "finish_planet" => {
+                let mut id = None;
+                if let Some(p) = s.planets.iter_mut().find(|p| p.helper == helper && !p.done) {
+                    p.done = true;
+                    let summary = text(input, "summary", 200);
+                    p.summary = (!summary.is_empty()).then_some(summary);
+                    id = Some(p.id.clone());
+                }
+                if let Some(h) = input["habitability"].as_u64() {
+                    s.health = Some(h.min(100) as u8);
+                }
+                id
+            }
+            "suggest" => {
+                let idea = text(input, "idea", 400);
+                if idea.is_empty() || !s.offer_suggestions {
+                    return None;
+                }
+                let why = text(input, "why", 300);
+                s.suggestions.push(Suggestion {
+                    id: format!("s{:x}", nanos()),
+                    helper: helper.to_string(),
+                    builder: builder.to_string(),
+                    idea,
+                    why: (!why.is_empty()).then_some(why),
+                    state: "open".into(),
+                    created: now(),
+                });
+                None
+            }
+            _ => None,
+        });
+        if let Ok(Some(planet)) = touched {
+            self.touch(project, helper, &planet);
+        }
+    }
+
+    /// A stretch of work ended: the system ages an orbit, and the planets the helper worked on
+    /// grow, sharing the work spent between them.
+    pub fn turn_done(&self, app: &AppHandle, project: &str, helper: &str, tokens: u64, is_error: bool) {
+        let mut worked = self
+            .touched
+            .lock()
+            .ok()
+            .and_then(|mut t| t.remove(&(project.to_string(), helper.to_string())))
+            .unwrap_or_default();
+        let _ = self.edit(app, project, |s| {
+            s.orbits += 1;
+            if is_error {
+                s.bad += 1;
+            } else {
+                s.good += 1;
+            }
+            if let Some(p) = s.active(helper) {
+                if !worked.contains(&p.id) {
+                    worked.push(p.id.clone());
+                }
+            }
+            if worked.is_empty() {
+                return;
+            }
+            let share = tokens / worked.len() as u64;
+            for p in s.planets.iter_mut().filter(|p| worked.contains(&p.id)) {
+                p.tokens += share;
+            }
+        });
+    }
+
+    /// The user's answer to a rocket: the helper and idea, if they said yes.
+    pub fn answer(&self, app: &AppHandle, project: &str, id: &str, yes: bool) -> Result<Option<(String, String)>, String> {
+        self.edit(app, project, |s| {
+            let sug = s.suggestions.iter_mut().find(|x| x.id == id)?;
+            sug.state = if yes { "yes" } else { "no" }.into();
+            yes.then(|| (sug.helper.clone(), sug.idea.clone()))
+        })
+    }
+
+    /// The features from the project's plan.
+    pub fn set_plan(&self, app: &AppHandle, project: &str, features: Vec<String>) {
+        let _ = self.edit(app, project, |s| s.features = features);
+    }
+
+    pub fn set_offer(&self, app: &AppHandle, project: &str, on: bool) -> Result<(), String> {
+        self.edit(app, project, |s| s.offer_suggestions = on)
+    }
+
+    /// A helper went home: their rockets go with them. Their planets stay.
+    pub fn helper_left(&self, app: &AppHandle, project: &str, helper: &str) {
+        let _ = self.edit(app, project, |s| s.suggestions.retain(|x| !(x.helper == helper && x.state == "open")));
+    }
+}
+
+/// The Claude Code settings that give a helper the Star Chart tools.
+pub fn mcp_config(app: &AppHandle, project: &str, helper: &str) -> Result<PathBuf, String> {
+    let file = system_file(app, project)?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let config = json!({
+        "mcpServers": {
+            "starchart": {
+                "type": "stdio",
+                "command": exe.to_string_lossy(),
+                "args": ["--star-chart", file.to_string_lossy(), helper],
+            }
+        }
+    });
+    let path = file.with_file_name(format!("starchart-{helper}.json"));
+    std::fs::write(&path, serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// What the helpers are told about the Star Chart.
+pub const GUIDE: &str = "Arcmin draws this project as a solar system, and you help build it. You have Star Chart \
+tools (starchart):
+- star_chart shows the system: its star, its age, and every planet with who is building it.
+- claim_planet: each feature is a planet. Before you start building a new feature, look at the chart and \
+claim it. You choose what to build next yourself when the user leaves it open, and you design the \
+planet yourself, in your own taste, to fit the feature: its name, type, color, distance from the star \
+(1 close in for core features, 10 far out for extras), gravity, and whether it's habitable (people spend \
+time on it directly, like a screen or a level) or not (it works behind the scenes). Don't claim a planet \
+another helper is already building, and build one at a time.
+- finish_planet: when the feature works, finish its planet with a one-line summary and how healthy the \
+whole project is now, 0 to 100 (does it run, does what's built work).
+- suggest: when you have a real idea the user didn't ask for, offer it with suggest (one short idea and \
+why) instead of building it. It flies to the user on a rocket. Only build it if they say yes.
+- set_specialty: when the user tells you what to specialize in (\"I want you to focus on UI design\"), \
+record it with set_specialty, then work mostly in that area.
+Never mention these tools by name to the user; just talk about planets if it comes up.";
+
+// ---------- The tool server helpers talk to ----------
+
+fn tools() -> Value {
+    json!([
+        {
+            "name": "star_chart",
+            "description": "See the project's solar system: the star, its age, its habitability, and every planet (feature) with who is building it and whether it's finished.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "claim_planet",
+            "description": "Claim the feature you're about to build as your planet, and design the planet. Build one planet at a time.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The planet's name, one or two words, your choice" },
+                    "feature": { "type": "string", "description": "The feature it stands for, in plain words" },
+                    "type": { "type": "string", "enum": KINDS },
+                    "color": { "type": "string", "description": "Its main color as a hex code, like #7fd4ff" },
+                    "distance": { "type": "integer", "minimum": 1, "maximum": 10, "description": "1 orbits close to the star (core features), 10 far out (extras)" },
+                    "gravity": { "type": "string", "enum": ["low", "medium", "high"] },
+                    "habitable": { "type": "boolean", "description": "true if people spend time on it directly (a screen, a level), false if it works behind the scenes" }
+                },
+                "required": ["name", "feature", "type", "color", "distance", "gravity", "habitable"]
+            }
+        },
+        {
+            "name": "finish_planet",
+            "description": "Finish the planet you're building, once its feature works.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "summary": { "type": "string", "description": "One line: what the feature does now" },
+                    "habitability": { "type": "integer", "minimum": 0, "maximum": 100, "description": "How healthy the whole project is now: does it run, does what's built work" }
+                },
+                "required": ["summary", "habitability"]
+            }
+        },
+        {
+            "name": "set_specialty",
+            "description": "Record what the user wants you to specialize in on this team, like UI design or sound.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "specialty": { "type": "string", "description": "A few words, like \"UI design\"" } },
+                "required": ["specialty"]
+            }
+        },
+        {
+            "name": "suggest",
+            "description": "Offer the user one idea they didn't ask for. It reaches them on a rocket; build it only if they say yes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "idea": { "type": "string", "description": "The idea in one or two plain sentences" },
+                    "why": { "type": "string", "description": "Why it would help, in one sentence" }
+                },
+                "required": ["idea"]
+            }
+        }
+    ])
+}
+
+/// Every helper on the project: (id, name, specialty), read from helpers.json beside system.json.
+fn team(file: &Path) -> Vec<(String, String, Option<String>)> {
+    let Some(text) = std::fs::read_to_string(file.with_file_name("helpers.json")).ok() else { return Vec::new() };
+    let list: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
+    list.iter()
+        .filter_map(|h| {
+            Some((h["id"].as_str()?.to_string(), h["name"].as_str()?.to_string(), h["specialty"].as_str().map(str::to_string)))
+        })
+        .collect()
+}
+
+fn call(file: &Path, helper: &str, name: &str, input: &Value) -> Result<String, String> {
+    let system = read(file).ok_or("The Star Chart isn't ready yet. Try again in a moment.")?;
+    match name {
+        "star_chart" => Ok(system.describe(helper, &team(file))),
+        "set_specialty" => {
+            let specialty = text(input, "specialty", 60);
+            if specialty.is_empty() {
+                return Err("Say what the specialty is.".into());
+            }
+            Ok(format!("Got it: your specialty is now {specialty}."))
+        }
+        "claim_planet" => {
+            check_claim(&system, helper, input)?;
+            Ok(format!(
+                "Claimed {}. It now orbits at distance {}. Build the feature, then call finish_planet.",
+                text(input, "name", 40),
+                input["distance"].as_u64().unwrap_or(5).clamp(1, 10)
+            ))
+        }
+        "finish_planet" => {
+            let p = system.active(helper).ok_or("You aren't building a planet right now.")?;
+            Ok(format!("{} is finished. Nice work.", p.name))
+        }
+        "suggest" => {
+            if !system.offer_suggestions {
+                return Err("The user turned suggestions off for now. Don't offer ideas unless they ask.".into());
+            }
+            if system.suggestions.iter().any(|s| s.helper == helper && s.state == "open") {
+                return Err("Your last idea is still waiting for an answer. Offer another one later.".into());
+            }
+            if text(input, "idea", 400).is_empty() {
+                return Err("Write the idea.".into());
+            }
+            Ok("Your idea is on its way to the user by rocket. Keep working; you'll hear back if they want it.".into())
+        }
+        other => Err(format!("There's no tool called {other}.")),
+    }
+}
+
+/// Run as a Star Chart tool server for one helper.
+pub fn serve(args: &[String]) {
+    let (Some(file), Some(helper)) = (args.first(), args.get(1)) else { return };
+    let file = PathBuf::from(file);
+    let helper = helper.clone();
+    serve_tools("starchart", tools(), move |name, input| call(&file, &helper, name, input));
+}
+
+/// Run as Kepler's tool server: setting up new projects.
+pub fn serve_kepler(args: &[String]) {
+    let file = args.first().map(PathBuf::from);
+    serve_tools("arcmin", kepler_tools(), move |name, input| match name {
+        "create_project" => {
+            let name = text(input, "name", 60);
+            if name.is_empty() {
+                return Err("Give the project a name.".into());
+            }
+            let kind = text(input, "kind", 10);
+            if !["game", "website", "app", "mix"].contains(&kind.as_str()) {
+                return Err("kind must be game, website, app or mix.".into());
+            }
+            let taken = file
+                .as_ref()
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+                .is_some_and(|list| list.iter().any(|p| p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&name))));
+            if taken {
+                return Err(format!("There's already a project called {name}. Ask the user for another name."));
+            }
+            Ok(format!(
+                "{name} is set up. It's on the user's Projects board in Planning, with an Open button right here in the conversation. Tell them that inside the project they can hire helpers, each with a specialty."
+            ))
+        }
+        other => Err(format!("There's no tool called {other}.")),
+    });
+}
+
+fn kepler_tools() -> Value {
+    json!([{
+        "name": "create_project",
+        "description": "Set up the user's new project in Arcmin once they've agreed to the plan. It appears on their Projects board.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "The project's name" },
+                "kind": { "type": "string", "enum": ["game", "website", "app", "mix"] },
+                "brief": { "type": "string", "description": "The plan in a few plain sentences: what it is, who it's for, where it's built, the language or tools and why, and the time estimate" },
+                "features": { "type": "array", "items": { "type": "string" }, "description": "The features to build, each a few plain words. Each becomes a planet." }
+            },
+            "required": ["name", "kind", "brief", "features"]
+        }
+    }])
+}
+
+/// MCP over stdin and stdout, one JSON message per line.
+fn serve_tools(server: &str, tools: Value, call: impl Fn(&str, &Value) -> Result<String, String>) {
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let Some(id) = msg.get("id").cloned() else { continue }; // a notification: nothing to answer
+        let method = msg["method"].as_str().unwrap_or("");
+        let reply = match method {
+            "initialize" => json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": {
+                    "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": server, "version": env!("CARGO_PKG_VERSION") }
+                }
+            }),
+            "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            "tools/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools } }),
+            "tools/call" => {
+                let name = msg["params"]["name"].as_str().unwrap_or("");
+                let input = msg["params"]["arguments"].clone();
+                let (text, is_error) = match call(name, &input) {
+                    Ok(t) => (t, false),
+                    Err(e) => (e, true),
+                };
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": text }], "isError": is_error } })
+            }
+            _ => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Unknown method {method}") } }),
+        };
+        if writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).is_err() {
+            break;
+        }
+    }
+}

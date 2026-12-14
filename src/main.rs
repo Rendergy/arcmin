@@ -3,6 +3,7 @@ mod kepler;
 mod markdown;
 mod project;
 mod sky;
+mod system;
 mod tauri;
 mod usage;
 mod welcome;
@@ -11,7 +12,7 @@ use leptos::prelude::*;
 use welcome::{AuthState, Profile};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page {
+pub(crate) enum Page {
     DashboardManager,
     Projects,
     ImageStudio,
@@ -61,9 +62,33 @@ fn App() -> impl IntoView {
     }
 }
 
+/// Moving between pages from anywhere in the app.
+#[derive(Clone, Copy)]
+pub(crate) struct Nav {
+    pub page: RwSignal<Page>,
+    /// A message for Kepler to start on, sent once the Dashboard Manager is showing.
+    pub kepler_ask: RwSignal<Option<String>>,
+    /// A project to open once the Projects board is showing.
+    pub open_project: RwSignal<Option<String>>,
+}
+
+impl Nav {
+    /// Every new project is planned and set up with Kepler.
+    pub fn plan_new_project(self) {
+        self.kepler_ask.set(Some("I'd like to start a new project. Can you help me plan it and set it up?".into()));
+        self.page.set(Page::DashboardManager);
+    }
+
+    pub fn open_project(self, id: String) {
+        self.open_project.set(Some(id));
+        self.page.set(Page::Projects);
+    }
+}
+
 #[component]
 fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
     let page = RwSignal::new(Page::DashboardManager);
+    provide_context(Nav { page, kepler_ask: RwSignal::new(None), open_project: RwSignal::new(None) });
     let menu_open = RwSignal::new(false);
 
     view! {
@@ -108,8 +133,12 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
                 </div>
             </nav>
             <main class="stage">
+                // Kepler stays put while you look at other pages, so the conversation is kept.
+                <div class="page-slot" style:display=move || if page.get() == Page::DashboardManager { "contents" } else { "none" }>
+                    <kepler::DashboardManager />
+                </div>
                 {move || match page.get() {
-                    Page::DashboardManager => view! { <kepler::DashboardManager /> }.into_any(),
+                    Page::DashboardManager => ().into_any(),
                     Page::Projects => view! { <board::Board /> }.into_any(),
                     _ => view! { <div class="soon-page">"Coming soon"</div> }.into_any(),
                 }}

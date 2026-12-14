@@ -1,7 +1,10 @@
-//! Inside a project: its helpers, and the conversation with whichever helper is picked.
+//! Inside a project: its solar system, its helpers, and the conversation with whichever helper is
+//! picked.
 //!
-//! Helpers really build: they change the project's files and run commands. When one needs an OK,
-//! the question shows up in the conversation with Allow, Always allow here, and No.
+//! The solar system fills the screen. Click a helper's ship or planet and their conversation
+//! slides in beside it. Helpers really build: they change the project's files and run commands.
+//! When one needs an OK, their ship sends up a flare and the question shows up in the
+//! conversation with Allow, Always allow here, and No.
 
 use leptos::html;
 use leptos::prelude::*;
@@ -10,6 +13,7 @@ use wasm_bindgen::JsCast;
 
 use crate::board::{kind_label, Project};
 use crate::kepler::{split_choices, ChoiceBar};
+use crate::system::{star_detail, star_title, Hit, ShipData, SolarSystem, SystemData};
 use crate::{markdown, tauri};
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -21,6 +25,8 @@ struct HelperInfo {
     working: bool,
     #[serde(default)]
     waiting: bool,
+    #[serde(default)]
+    specialty: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -58,6 +64,7 @@ enum Out {
     Note { text: String },
     Done { is_error: bool, text: Option<String> },
     Problem { text: String },
+    Specialty { text: String },
     Exit,
 }
 
@@ -88,6 +95,46 @@ struct Item {
 #[derive(Serialize)]
 struct ProjectArgs {
     project: String,
+}
+
+#[derive(Serialize)]
+struct HireArgs {
+    project: String,
+    specialty: Option<String>,
+}
+
+/// Specialties to hire for, by kind of project: (label, detail).
+fn specialties(kind: &str) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        "game" => &[
+            ("Game design", "Rules, levels, what makes it fun"),
+            ("UI design", "Menus, buttons, screens"),
+            ("Gameplay programming", "Making the game work"),
+            ("Art and visuals", "Models, effects, the look"),
+            ("Sound and music", "Effects and soundtrack"),
+            ("Testing and fixing", "Finding and fixing bugs"),
+        ],
+        "website" => &[
+            ("Page design", "Layout, colors, the look"),
+            ("Writing", "Words on every page"),
+            ("Interactive features", "Forms, menus, animations"),
+            ("Getting found", "Search engines and speed"),
+            ("Testing and fixing", "Finding and fixing bugs"),
+        ],
+        "app" => &[
+            ("UI design", "Screens, buttons, the look"),
+            ("Features", "Making it work"),
+            ("Data and saving", "Accounts, storage, syncing"),
+            ("Testing and fixing", "Finding and fixing bugs"),
+        ],
+        _ => &[
+            ("UI design", "Screens, buttons, the look"),
+            ("Game design", "Rules, levels, fun"),
+            ("Programming", "Making it all work"),
+            ("Art and visuals", "Pictures, effects, style"),
+            ("Testing and fixing", "Finding and fixing bugs"),
+        ],
+    }
 }
 
 #[derive(Serialize)]
@@ -134,6 +181,24 @@ struct LinkArgs {
     url: String,
 }
 
+#[derive(Serialize)]
+struct SuggestionArgs {
+    project: String,
+    id: String,
+    yes: bool,
+}
+
+#[derive(Serialize)]
+struct OfferArgs {
+    project: String,
+    on: bool,
+}
+
+#[derive(Deserialize)]
+struct SystemChanged {
+    project: String,
+}
+
 const TRUST: [(&str, &str, &str); 3] = [
     ("ask", "Ask me first", "Helpers ask before changing files or running commands"),
     ("edits", "Edit freely", "Helpers change files freely and ask before running commands"),
@@ -161,6 +226,18 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
     let list_ref = NodeRef::<html::Div>::new();
     let input_ref = NodeRef::<html::Textarea>::new();
     let owner = StoredValue::new(Owner::current().expect("ProjectView runs inside the app"));
+    let system = RwSignal::new(None::<SystemData>);
+    // The conversation panel beside the solar system.
+    let panel = RwSignal::new(false);
+    let fit_view = RwSignal::new(0u32);
+    // A rocket the user opened, and whether they've answered its idea yet.
+    let rocket = RwSignal::new(None::<String>);
+    let rocket_answered = RwSignal::new(false);
+    // A planet whose helper has gone home.
+    let planet_card = RwSignal::new(None::<String>);
+    // Hiring a new helper: the specialty being typed.
+    let hiring = RwSignal::new(false);
+    let hire_text = RwSignal::new(String::new());
 
     let push = move |who: Who, text: String, live: bool, detail: Option<String>, request: Option<String>, can_always: bool, answer: Option<String>| {
         let id = next_id.get_value();
@@ -235,12 +312,10 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
             if project.with_untracked(|p| p.folder.is_none()) {
                 return;
             }
-            let mut list = tauri::call::<_, Vec<HelperInfo>>("helpers_list", &ProjectArgs { project: pid.get_value() }).await.unwrap_or_default();
-            // Every project starts with one helper.
+            let list = tauri::call::<_, Vec<HelperInfo>>("helpers_list", &ProjectArgs { project: pid.get_value() }).await.unwrap_or_default();
+            // A new project has nobody yet: start by hiring someone.
             if list.is_empty() {
-                if let Ok(h) = tauri::call::<_, HelperInfo>("helper_add", &ProjectArgs { project: pid.get_value() }).await {
-                    list.push(h);
-                }
+                hiring.set(true);
             }
             let first = list.first().map(|h| h.id.clone());
             helpers.set(list);
@@ -252,6 +327,24 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         });
     };
     load_helpers(true);
+
+    let load_system = move || {
+        leptos::task::spawn_local(async move {
+            if let Ok(s) = tauri::call::<_, SystemData>("system_get", &ProjectArgs { project: pid.get_value() }).await {
+                // A brand-new system with a helper: open the conversation so there's somewhere to start.
+                if system.get_untracked().is_none() && s.planets.is_empty() && helpers.with_untracked(|l| !l.is_empty()) {
+                    panel.set(true);
+                }
+                system.set(Some(s));
+            }
+        });
+    };
+    load_system();
+    tauri::listen_here::<SystemChanged>("system", move |msg| {
+        if msg.project == pid.get_value() {
+            load_system();
+        }
+    });
 
     tauri::listen_here::<Incoming>("helper", move |msg| {
         if msg.project != pid.get_value() {
@@ -297,6 +390,11 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                 }
             }
             Out::Note { text } if here => say(Who::Note, text),
+            Out::Specialty { text } => helpers.update(|l| {
+                if let Some(h) = l.iter_mut().find(|h| h.id == msg.helper) {
+                    h.specialty = Some(text);
+                }
+            }),
             Out::Done { is_error, text } => {
                 set_flags(&msg.helper, Some(false), Some(false));
                 if here {
@@ -381,13 +479,16 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         });
     };
 
-    let add_helper = move |_| {
+    let hire = move |specialty: Option<String>| {
+        hiring.set(false);
+        hire_text.set(String::new());
         leptos::task::spawn_local(async move {
-            match tauri::call::<_, HelperInfo>("helper_add", &ProjectArgs { project: pid.get_value() }).await {
+            match tauri::call::<_, HelperInfo>("helper_add", &HireArgs { project: pid.get_value(), specialty }).await {
                 Ok(h) => {
                     let id = h.id.clone();
                     helpers.update(|l| l.push(h));
                     open_chat(id);
+                    panel.set(true);
                 }
                 Err(e) => problem.set(Some(e)),
             }
@@ -403,7 +504,8 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                     helpers.update(|l| l.retain(|h| h.id != helper));
                     selected.set(None);
                     items.set(Vec::new());
-                    load_helpers(true);
+                    panel.set(false);
+                    load_helpers(false);
                 }
                 Err(e) => problem.set(Some(e)),
             }
@@ -438,6 +540,77 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
     let show_folder = move |_| {
         leptos::task::spawn_local(async move {
             if let Err(e) = tauri::call::<_, ()>("project_show_folder", &IdArgs { id: pid.get_value() }).await {
+                problem.set(Some(e));
+            }
+        });
+    };
+
+    // Talk to a helper: open their conversation beside the system.
+    let talk_to = move |helper: String| {
+        planet_card.set(None);
+        if selected.get_untracked().as_deref() != Some(helper.as_str()) {
+            open_chat(helper);
+        }
+        panel.set(true);
+    };
+
+    let on_hit = Callback::new(move |hit: Hit| match hit {
+        Hit::Star => {}
+        Hit::Ship(id) => talk_to(id),
+        Hit::Planet(id) => {
+            let helper = system.with_untracked(|s| s.as_ref().and_then(|s| s.planets.iter().find(|p| p.id == id).map(|p| p.helper.clone())));
+            match helper {
+                Some(h) if helpers.with_untracked(|l| l.iter().any(|x| x.id == h)) => talk_to(h),
+                _ => planet_card.set(Some(id)),
+            }
+        }
+        Hit::Rocket(id) => {
+            rocket_answered.set(false);
+            rocket.set(Some(id));
+        }
+    });
+
+    let ships = Signal::derive(move || {
+        helpers.with(|l| {
+            l.iter()
+                .map(|h| ShipData {
+                    id: h.id.clone(),
+                    name: h.name.clone(),
+                    hue: h.hue,
+                    working: h.working,
+                    waiting: h.waiting,
+                    specialty: h.specialty.clone(),
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+
+    // The user's answer to a helper's idea. Yes sends it back to that helper as a message.
+    let answer_rocket = move |yes: bool| {
+        let Some(id) = rocket.get_untracked() else { return };
+        rocket_answered.set(true);
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, Option<(String, String)>>("suggestion_answer", &SuggestionArgs { project: pid.get_value(), id, yes }).await {
+                Ok(Some((helper, idea))) => {
+                    let text = format!("Yes, let's do your idea: {idea}");
+                    set_flags(&helper, Some(true), None);
+                    if let Err(e) = tauri::call::<_, ()>("helper_send", &SendArgs { project: pid.get_value(), helper: helper.clone(), text }).await {
+                        problem.set(Some(e));
+                    }
+                    // Reload their conversation so the message shows.
+                    selected.set(None);
+                    talk_to(helper);
+                }
+                Ok(None) => {}
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+
+    let keep_offering = move |on: bool| {
+        rocket.set(None);
+        leptos::task::spawn_local(async move {
+            if let Err(e) = tauri::call::<_, ()>("suggestions_offer", &OfferArgs { project: pid.get_value(), on }).await {
                 problem.set(Some(e));
             }
         });
@@ -480,8 +653,11 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         view! {
             <aside class="crew glass">
                 <h2>"Helpers"</h2>
+                <Show when=move || helpers.with(|l| l.is_empty())>
+                    <p class="crew-empty">"Nobody's hired yet."</p>
+                </Show>
                 <div class="crew-list">
-                    <For each=move || helpers.get() key=|h| (h.id.clone(), h.working, h.waiting) let:h>
+                    <For each=move || helpers.get() key=|h| (h.id.clone(), h.working, h.waiting, h.specialty.clone()) let:h>
                         {
                             let id = h.id.clone();
                             let id2 = h.id.clone();
@@ -489,7 +665,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                                 <button
                                     class="crew-member"
                                     class:on=move || selected.get().as_deref() == Some(id.as_str())
-                                    on:click=move |_| open_chat(id2.clone())
+                                    on:click=move |_| talk_to(id2.clone())
                                 >
                                     <span class="crew-avatar" class:working=h.working style=format!("--hue:{}", h.hue)>
                                         {h.name.chars().next().unwrap_or('?').to_string()}
@@ -498,11 +674,11 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                                         <span class="crew-name">{h.name.clone()}</span>
                                         <span class="crew-status" class:waiting=h.waiting>
                                             {if h.waiting {
-                                                "Needs your OK"
+                                                "Needs your OK".to_string()
                                             } else if h.working {
-                                                "Working\u{2026}"
+                                                "Working\u{2026}".to_string()
                                             } else {
-                                                "Ready"
+                                                h.specialty.clone().unwrap_or_else(|| "Ready".into())
                                             }}
                                         </span>
                                     </span>
@@ -511,18 +687,25 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                         }
                     </For>
                 </div>
-                <button class="crew-add" on:click=add_helper>"+ Add a helper"</button>
+                <button class="crew-add" on:click=move |_| hiring.set(true)>"+ Hire a helper"</button>
             </aside>
         }
     };
 
     let desk = move || {
         view! {
-            <div class="desk glass">
+            <div class="desk glass" class:open=move || panel.get()>
                 <header class="desk-head">
                     <div class="desk-title">
                         <h2>{move || helper_name().unwrap_or_default()}</h2>
-                        <p>{move || if busy.get() { "Working on it" } else { "Ready when you are" }}</p>
+                        <p>
+                            {move || {
+                                let id = selected.get()?;
+                                let s = helpers.with(|l| l.iter().find(|h| h.id == id).and_then(|h| h.specialty.clone()))?;
+                                Some(view! { <span class="desk-specialty">{s}</span> })
+                            }}
+                            {move || if busy.get() { "Working on it" } else { "Ready when you are" }}
+                        </p>
                     </div>
                     <Show when=move || busy.get()>
                         <button class="ghost-button" on:click=stop>"Stop"</button>
@@ -537,6 +720,11 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                             <button class="link-button" on:click=move |_| confirm_home.set(false)>"Keep"</button>
                         </span>
                     </Show>
+                    <button class="desk-close" aria-label="Close the conversation" title="Back to the solar system" on:click=move |_| panel.set(false)>
+                        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                            <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+                        </svg>
+                    </button>
                 </header>
 
                 <div class="conversation" node_ref=list_ref on:click=on_click>
@@ -691,6 +879,134 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         }
     };
 
+    let hud = move || {
+        view! {
+            <div class="hud glass">
+                {move || system.get().map(|s| {
+                    let hab = s.habitability;
+                    view! {
+                        <p class="hud-star" title=star_detail(&s.star)>{star_title(&s.star)}</p>
+                        <p class="hud-detail">{star_detail(&s.star)}</p>
+                        <div class="hud-row" title="One orbit for every finished stretch of work">
+                            <span>"Age"</span>
+                            <strong>{format!("{} {}", s.orbits, if s.orbits == 1 { "orbit" } else { "orbits" })}</strong>
+                        </div>
+                        <div class="hud-row" title="How healthy the build is: what helpers report when they finish a planet, pulled down by errors">
+                            <span>"Habitability"</span>
+                            <strong>{format!("{hab}%")}</strong>
+                        </div>
+                        <div class="meter"><span style=format!("width:{hab}%")></span></div>
+                    }
+                })}
+            </div>
+        }
+    };
+
+    let hire_card = move || {
+        view! {
+            <Show when=move || hiring.get()>
+                <div class="rocket-card hire-card glass">
+                    <p class="rocket-from"><span class="hire-badge">"+"</span>"Hire a helper"</p>
+                    <p class="rocket-idea">"What should they specialize in?"</p>
+                    <div class="hire-options">
+                        {move || {
+                            specialties(&project.with(|p| p.kind.clone()))
+                                .iter()
+                                .map(|&(label, detail)| {
+                                    view! {
+                                        <button class="chip hire-option" title=detail on:click=move |_| hire(Some(label.to_string()))>
+                                            {label}
+                                        </button>
+                                    }
+                                })
+                                .collect_view()
+                        }}
+                    </div>
+                    <form
+                        class="hire-own"
+                        on:submit=move |ev: web_sys::SubmitEvent| {
+                            ev.prevent_default();
+                            let t = hire_text.get_untracked();
+                            if !t.trim().is_empty() {
+                                hire(Some(t));
+                            }
+                        }
+                    >
+                        <input
+                            placeholder="Or type your own, like \u{201c}level design\u{201d}"
+                            prop:value=move || hire_text.get()
+                            on:input:target=move |ev| hire_text.set(ev.target().value())
+                        />
+                        <button class="primary small" type="submit" disabled=move || hire_text.with(|t| t.trim().is_empty())>"Hire"</button>
+                    </form>
+                    <div class="ask-buttons">
+                        <button class="link-button" on:click=move |_| hire(None)>"Hire without a specialty"</button>
+                        <Show when=move || helpers.with(|l| !l.is_empty())>
+                            <button class="link-button" on:click=move |_| hiring.set(false)>"Cancel"</button>
+                        </Show>
+                    </div>
+                </div>
+            </Show>
+        }
+    };
+
+    let rocket_card = move || {
+        view! {
+            <Show when=move || rocket.get().is_some()>
+                {move || {
+                    let id = rocket.get()?;
+                    let sug = system.with(|s| s.as_ref().and_then(|s| s.suggestions.iter().find(|x| x.id == id).cloned()))?;
+                    Some(view! {
+                        <div class="rocket-card glass">
+                            <p class="rocket-from">
+                                <span class="rocket-badge">"?"</span>
+                                {format!("{} has an idea", sug.builder)}
+                                <button class="card-close" aria-label="Decide later" title="Decide later" on:click=move |_| rocket.set(None)>"\u{d7}"</button>
+                            </p>
+                            <p class="rocket-idea">{sug.idea.clone()}</p>
+                            {sug.why.clone().map(|w| view! { <p class="rocket-why">{w}</p> })}
+                            <Show
+                                when=move || rocket_answered.get()
+                                fallback=move || view! {
+                                    <div class="ask-buttons">
+                                        <button class="primary small" on:click=move |_| answer_rocket(true)>"Let's do it"</button>
+                                        <button class="ghost-button" on:click=move |_| answer_rocket(false)>"No thanks"</button>
+                                    </div>
+                                }
+                            >
+                                <p class="rocket-question">"Keep offering suggestions?"</p>
+                                <div class="ask-buttons">
+                                    <button class="primary small" on:click=move |_| keep_offering(true)>"Yes, keep them coming"</button>
+                                    <button class="ghost-button" on:click=move |_| keep_offering(false)>"No more for now"</button>
+                                </div>
+                            </Show>
+                        </div>
+                    })
+                }}
+            </Show>
+        }
+    };
+
+    let planet_info = move || {
+        view! {
+            {move || {
+                let id = planet_card.get()?;
+                let p = system.with(|s| s.as_ref().and_then(|s| s.planets.iter().find(|p| p.id == id).cloned()))?;
+                Some(view! {
+                    <div class="rocket-card planet-card glass">
+                        <p class="rocket-from"><span class="planet-swatch" style=format!("background:{}", p.color)></span>{p.name.clone()}</p>
+                        <p class="rocket-idea">{p.feature.clone()}</p>
+                        {p.summary.clone().map(|w| view! { <p class="rocket-why">{w}</p> })}
+                        <p class="rocket-why">{format!("Built by {}, who has gone home.", p.builder)}</p>
+                        <div class="ask-buttons">
+                            <button class="ghost-button" on:click=move |_| planet_card.set(None)>"Close"</button>
+                        </div>
+                    </div>
+                })
+            }}
+        }
+    };
+
     view! {
         <section class="workshop">
             <header class="workshop-head">
@@ -732,8 +1048,37 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                 <p class="problem-line" on:click=move |_| problem.set(None)>{move || problem.get().unwrap_or_default()}</p>
             </Show>
             <Show when=move || project.with(|p| p.folder.is_some()) fallback=folder_setup>
-                <div class="workshop-body">
+                <div class="space">
+                    <SolarSystem
+                        system=system
+                        ships=ships
+                        hue=Signal::derive(move || project.with(|p| p.hue))
+                        panel_open=panel
+                        selected=selected
+                        reset=fit_view
+                        on_hit=on_hit
+                    />
+                    {hud}
                     {crew}
+                    {rocket_card}
+                    {planet_info}
+                    {hire_card}
+                    <Show when=move || system.with(|s| s.as_ref().is_some_and(|s| s.planets.is_empty()))>
+                        <p class="space-empty">
+                            {move || if helpers.with(|l| l.is_empty()) {
+                                "Hire a helper to get started. Each one claims a feature as a planet and designs it themselves."
+                            } else {
+                                "No planets yet. When a helper starts on a feature, they claim it as a planet and design it themselves."
+                            }}
+                        </p>
+                    </Show>
+                    <div class="space-tools">
+                        <span>"Scroll to zoom · drag to move · double-click a planet to follow it"</span>
+                        <button class="ghost-button small" on:click=move |_| fit_view.update(|n| *n += 1)>"Show everything"</button>
+                        <Show when=move || !panel.get() && selected.get().is_some()>
+                            <button class="primary small" on:click=move |_| panel.set(true)>"Open chat"</button>
+                        </Show>
+                    </div>
                     {desk}
                 </div>
             </Show>

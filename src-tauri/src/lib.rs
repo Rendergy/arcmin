@@ -2,11 +2,13 @@ mod helpers;
 mod kepler;
 mod profiles;
 mod projects;
+mod starchart;
 
 use helpers::{Chat, Helper, HelperView, Helpers};
 use kepler::{Kepler, Usage};
 use profiles::{AuthState, ClaudeLink, ClaudeStatus, Profile, Profiles};
 use projects::{Kind, OpenWindow, Project, Projects, Stage, Trust};
+use starchart::{StarChart, SystemView};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -175,8 +177,8 @@ fn helpers_list(app: AppHandle, helpers: State<'_, Helpers>, project: String) ->
 }
 
 #[tauri::command]
-fn helper_add(app: AppHandle, helpers: State<'_, Helpers>, project: String) -> Result<Helper, String> {
-    helpers.add(&app, &project)
+fn helper_add(app: AppHandle, helpers: State<'_, Helpers>, project: String, specialty: Option<String>) -> Result<Helper, String> {
+    helpers.add(&app, &project, specialty)
 }
 
 #[tauri::command]
@@ -207,6 +209,34 @@ fn helper_stop(app: AppHandle, helpers: State<'_, Helpers>, project: String, hel
     helpers.stop(&app, &project, &helper);
 }
 
+// ---------- The solar system ----------
+
+#[tauri::command]
+fn system_get(app: AppHandle, chart: State<'_, StarChart>, project: String) -> Result<SystemView, String> {
+    chart.get(&app, &project)
+}
+
+/// The user's answer to a rocket. Saying yes sends the idea back to its helper as a message.
+#[tauri::command]
+fn suggestion_answer(app: AppHandle, chart: State<'_, StarChart>, project: String, id: String, yes: bool) -> Result<Option<(String, String)>, String> {
+    chart.answer(&app, &project, &id, yes)
+}
+
+#[tauri::command]
+fn suggestions_offer(app: AppHandle, chart: State<'_, StarChart>, project: String, on: bool) -> Result<(), String> {
+    chart.set_offer(&app, &project, on)
+}
+
+/// Run as the Star Chart tool server for one helper, instead of opening Arcmin's window.
+pub fn star_chart_server(args: &[String]) {
+    starchart::serve(args);
+}
+
+/// Run as Kepler's tool server (setting up new projects), instead of opening Arcmin's window.
+pub fn kepler_tools_server(args: &[String]) {
+    starchart::serve_kepler(args);
+}
+
 // ---------- Small things ----------
 
 /// Open a web link in the user's browser instead of inside Arcmin's window.
@@ -227,6 +257,7 @@ pub fn run() {
         .manage(Profiles::default())
         .manage(Projects::default())
         .manage(Helpers::default())
+        .manage(StarChart::default())
         .invoke_handler(tauri::generate_handler![
             kepler_send,
             kepler_stop,
@@ -257,6 +288,9 @@ pub fn run() {
             helper_send,
             helper_answer,
             helper_stop,
+            system_get,
+            suggestion_answer,
+            suggestions_offer,
             open_link
         ])
         .run(tauri::generate_context!())

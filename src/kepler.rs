@@ -18,6 +18,7 @@ enum Incoming {
     Tool { label: String },
     Done { is_error: bool, text: Option<String> },
     Error { text: String },
+    Created { project: crate::board::Project },
     Exit,
 }
 
@@ -27,6 +28,8 @@ enum Who {
     Kepler,
     Tool,
     Problem,
+    /// A project Kepler set up; the text is its name.
+    Created,
 }
 
 /// One row of the conversation. Text is a signal so a reply can grow while it is written.
@@ -36,6 +39,8 @@ struct Item {
     who: Who,
     text: RwSignal<String>,
     live: RwSignal<bool>,
+    /// For a project Kepler set up: its id.
+    target: StoredValue<String>,
 }
 
 #[derive(Serialize)]
@@ -67,12 +72,14 @@ pub fn DashboardManager() -> impl IntoView {
     // Rows are created under this component, not under whatever button was clicked (a starter
     // button disappears once the conversation begins, and its signals would go with it).
     let owner = StoredValue::new(Owner::current().expect("DashboardManager runs inside the app"));
-    let push = move |who: Who, text: String, live: bool| {
+    let push_for = move |who: Who, text: String, live: bool, target: String| {
         let id = next_id.get_value();
         next_id.set_value(id + 1);
-        let (text, live) = owner.with_value(|o| o.with(|| (RwSignal::new(text), RwSignal::new(live))));
-        items.update(|v| v.push(Item { id, who, text, live }));
+        let (text, live, target) = owner.with_value(|o| o.with(|| (RwSignal::new(text), RwSignal::new(live), StoredValue::new(target))));
+        items.update(|v| v.push(Item { id, who, text, live, target }));
     };
+    let push = move |who: Who, text: String, live: bool| push_for(who, text, live, String::new());
+    let nav = use_context::<crate::Nav>();
     // The reply being written right now, if any.
     let live_reply = move || {
         items.with_untracked(|v| v.last().copied()).filter(|i| i.who == Who::Kepler && i.live.get_untracked())
@@ -119,6 +126,10 @@ pub fn DashboardManager() -> impl IntoView {
                     push(Who::Problem, text, false);
                 }
             }
+            Incoming::Created { project } => {
+                settle();
+                push_for(Who::Created, project.name, false, project.id);
+            }
             Incoming::Exit => {
                 settle();
                 busy.set(false);
@@ -153,6 +164,20 @@ pub fn DashboardManager() -> impl IntoView {
             }
         });
     };
+
+    // Someone asked to start something with Kepler from another page (like New project).
+    if let Some(nav) = nav {
+        Effect::new(move |_| {
+            let ask = nav.kepler_ask.get();
+            if busy.get() {
+                return;
+            }
+            if let Some(text) = ask {
+                nav.kepler_ask.set(None);
+                send(text);
+            }
+        });
+    }
 
     let stop = move |_| {
         leptos::task::spawn_local(async move {
@@ -263,6 +288,26 @@ pub fn DashboardManager() -> impl IntoView {
                             }
                             .into_any(),
                             Who::Problem => view! { <div class="bubble problem">{move || item.text.get()}</div> }.into_any(),
+                            Who::Created => view! {
+                                <div class="created-card">
+                                    <span class="created-star"></span>
+                                    <span class="created-text">
+                                        <strong>{move || item.text.get()}</strong>
+                                        " is set up and waiting on your Projects board."
+                                    </span>
+                                    <button
+                                        class="primary small"
+                                        on:click=move |_| {
+                                            if let Some(nav) = nav {
+                                                nav.open_project(item.target.get_value());
+                                            }
+                                        }
+                                    >
+                                        "Open it"
+                                    </button>
+                                </div>
+                            }
+                            .into_any(),
                         }}
                     </For>
                     <Show when=thinking>

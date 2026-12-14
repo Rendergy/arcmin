@@ -42,7 +42,18 @@ Each line is one answer: a short label (a few words), then optionally a colon an
 Give 2 to 6 answers. Write <choices multi> instead when several answers can be picked together. \
 Do not repeat the answers as a list in your message, and do not add an \"Other\" or \"Something \
 else\" answer: Arcmin always lets the user type their own. Do not use the AskUserQuestion tool; \
-use the choices block instead.";
+use the choices block instead.
+
+Starting a new project: every new project in Arcmin is set up with you. Plan it with the user one \
+question at a time: what kind of project it is (a game, a website, an app, or a mix), what it's about \
+and who it's for, where it will be built or played (for example Roblox Studio, Unity, Godot or a web \
+browser), and the look and feel. Look things up on the web if it helps. Then show a short final \
+brief: the features to build (each one becomes a planet in the project's solar system), the language \
+or tools you recommend and why, and a rough time estimate. Ask if it looks right, with choices like \
+\"Looks great, set it up\" and \"Let's change something\". When they say yes, ask what to name it if \
+they haven't said, then call the create_project tool (arcmin). Never create a project before the user \
+agrees to the plan. After it's set up, tell them it's on their Projects board and that inside it they \
+hire helpers, each with a specialty (for example UI design or game design), who build it.";
 
 #[derive(Default)]
 pub struct Kepler {
@@ -53,6 +64,8 @@ pub struct Kepler {
 struct Inner {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
+    /// create_project calls waiting to see whether they worked: tool use id -> input.
+    creating: std::collections::HashMap<String, Value>,
     /// The conversation so far, so a restarted Kepler remembers it.
     session: Option<String>,
 }
@@ -68,6 +81,8 @@ pub enum Out {
     Tool { label: String },
     Done { is_error: bool, text: Option<String> },
     Error { text: String },
+    /// A project Kepler just set up.
+    Created { project: crate::projects::Project },
     Exit,
 }
 
@@ -167,15 +182,25 @@ fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     let dir = profiles::profile_dir(app, &profile.id)?.join("kepler");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
+    // Kepler's one tool: setting up a project, served by Arcmin itself.
+    let projects_file = profiles::profile_dir(app, &profile.id)?.join("projects.json");
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let config = json!({ "mcpServers": { "arcmin": {
+        "type": "stdio",
+        "command": exe.to_string_lossy(),
+        "args": ["--kepler-tools", projects_file.to_string_lossy()],
+    } } });
+    let config_file = dir.join("arcmin-tools.json");
+    std::fs::write(&config_file, config.to_string()).map_err(|e| e.to_string())?;
+
     let mut cmd = claude_command(app)?;
-    cmd.args([
-        "--permission-mode",
-        "plan",
-        "--append-system-prompt",
-        PERSONA,
-        "--disallowedTools",
-        "AskUserQuestion",
-    ]);
+    // Kepler only reads and researches: anything that changes files is turned off, and anything
+    // else that would need an OK is declined automatically. (Plan mode would also block setting up a
+    // project, so Kepler runs in the normal mode with these limits instead.)
+    cmd.args(["--permission-mode", "default", "--append-system-prompt", PERSONA]);
+    cmd.args(["--disallowedTools", "AskUserQuestion", "Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell"]);
+    cmd.args(["--allowedTools", "mcp__arcmin", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "--mcp-config"]);
+    cmd.arg(&config_file);
     if let Some(session) = &inner.session {
         cmd.args(["--resume", session]);
     }
@@ -244,13 +269,34 @@ fn handle(app: &AppHandle, event: &Value) {
                             emit(Out::Text { text: text.to_string() });
                         }
                     }
-                    "tool_use" => emit(Out::Tool {
-                        label: describe_tool(
-                            block["name"].as_str().unwrap_or("a tool"),
-                            &block["input"],
-                        ),
-                    }),
+                    // Loading a tool is housekeeping, not something to show.
+                    "tool_use" if block["name"] == "ToolSearch" => {}
+                    "tool_use" => {
+                        if let (Some("mcp__arcmin__create_project"), Some(id)) = (block["name"].as_str(), block["id"].as_str()) {
+                            if let Ok(mut inner) = app.state::<Kepler>().inner.lock() {
+                                inner.creating.insert(id.to_string(), block["input"].clone());
+                            }
+                        }
+                        emit(Out::Tool {
+                            label: describe_tool(block["name"].as_str().unwrap_or("a tool"), &block["input"]),
+                        })
+                    }
                     _ => {}
+                }
+            }
+        }
+        // A create_project call that worked: set the project up for real.
+        "user" => {
+            for block in event["message"]["content"].as_array().cloned().unwrap_or_default() {
+                if block["type"] != "tool_result" || block["is_error"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                let Some(id) = block["tool_use_id"].as_str() else { continue };
+                let input = app.state::<Kepler>().inner.lock().ok().and_then(|mut i| i.creating.remove(id));
+                if let Some(input) = input {
+                    if let Some(project) = create_project(app, &input) {
+                        emit(Out::Created { project });
+                    }
                 }
             }
         }
@@ -262,6 +308,26 @@ fn handle(app: &AppHandle, event: &Value) {
         }
         _ => {}
     }
+}
+
+fn create_project(app: &AppHandle, input: &Value) -> Option<crate::projects::Project> {
+    use crate::projects::{Kind, Projects};
+    let kind = match input["kind"].as_str()? {
+        "game" => Kind::Game,
+        "website" => Kind::Website,
+        "app" => Kind::App,
+        _ => Kind::Mix,
+    };
+    let projects = app.state::<Projects>();
+    let project = projects.create(app, input["name"].as_str()?, kind).ok()?;
+    let features: Vec<String> = input["features"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|f| f.as_str()).map(|f| f.trim().chars().take(120).collect::<String>()).filter(|f| !f.is_empty()).take(30).collect())
+        .unwrap_or_default();
+    let brief: String = input["brief"].as_str().unwrap_or("").trim().chars().take(2000).collect();
+    let project = projects.set_plan(app, &project.id, brief, features.clone()).unwrap_or(project);
+    app.state::<crate::starchart::StarChart>().set_plan(app, &project.id, features);
+    Some(project)
 }
 
 /// Update the 5-hour and weekly bars from a `rate_limit_event`.
@@ -302,6 +368,7 @@ fn describe_tool(name: &str, input: &Value) -> String {
         "Write" | "Edit" | "NotebookEdit" => "Writing notes".into(),
         "TodoWrite" => "Making a checklist".into(),
         "ExitPlanMode" => "Finishing the plan".into(),
+        "mcp__arcmin__create_project" => format!("Setting up {}", input["name"].as_str().unwrap_or("your project")),
         other => format!("Using {other}"),
     }
 }

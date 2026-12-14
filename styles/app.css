@@ -2010,12 +2010,240 @@ button {
   background: linear-gradient(135deg, var(--teal), var(--green));
 }
 
-.workshop-body {
+/* The solar system fills the project; everything else floats over it. */
+.space {
+  position: relative;
   flex: 1;
   min-height: 0;
+  border-radius: 28px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: radial-gradient(ellipse at 50% 50%, rgba(8, 12, 28, 0.2), rgba(4, 6, 14, 0.55));
+}
+
+.system-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+
+.hud {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  width: 236px;
+  padding: 14px 16px 16px;
+  border-radius: 20px;
+  animation: fade 0.6s ease both;
+}
+
+.hud p {
+  margin: 0;
+}
+
+.hud-star {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.hud-detail {
+  margin: 2px 0 10px !important;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink-soft);
+}
+
+.hud-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 13px;
+  color: var(--ink-soft);
+  padding: 3px 0;
+}
+
+.hud-row strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.meter {
+  margin-top: 6px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.meter span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #ff6b6b, #ffd27a 45%, var(--green));
+  background-size: 236px 100%;
+  box-shadow: 0 0 12px rgba(60, 245, 154, 0.45);
+  transition: width 1.2s var(--ease);
+}
+
+.space .crew {
+  position: absolute;
+  left: 16px;
+  top: 196px;
+  width: 236px;
+  max-height: calc(100% - 270px);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 10px 10px;
+  border-radius: 20px;
+  animation: fade 0.6s 0.1s ease both;
+}
+
+.space .crew h2 {
+  margin: 0 8px 8px;
+  font-size: 13px;
+}
+
+.space .crew-member {
+  padding: 7px 8px;
+  gap: 10px;
+}
+
+.space .crew-avatar {
+  width: 32px;
+  height: 32px;
+  font-size: 14px;
+}
+
+.space .crew-add {
+  margin-top: 6px;
+  padding: 8px;
+  font-size: 13px;
+}
+
+.space-tools {
+  position: absolute;
+  left: 16px;
+  bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--ink-faint);
+  pointer-events: none;
+}
+
+.space-tools > * {
+  pointer-events: auto;
+}
+
+.space-tools > span {
+  pointer-events: none;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(5, 8, 18, 0.55);
+}
+
+.ghost-button.small {
+  padding: 7px 14px;
+  font-size: 13px;
+}
+
+.space-empty {
+  position: absolute;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(440px, 60%);
+  margin: 0;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+  pointer-events: none;
+  transition: left 0.5s var(--ease);
+}
+
+.space:has(.desk.open) .space-empty {
+  left: calc((100% - 452px) / 2);
+}
+
+.rocket-card {
+  position: absolute;
+  top: 140px;
+  right: 24px;
+  width: 330px;
+  padding: 18px 20px;
+  border-radius: 22px;
+  animation: rocket-in 0.5s var(--ease) both;
+  z-index: 3;
+  transition: right 0.5s var(--ease);
+}
+
+.space:has(.desk.open) .rocket-card {
+  right: 476px;
+}
+
+@keyframes rocket-in {
+  from { opacity: 0; transform: translateY(-10px) scale(0.96); }
+}
+
+.rocket-card p {
+  margin: 0;
+}
+
+.rocket-from {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.rocket-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
   display: grid;
-  grid-template-columns: 250px minmax(0, 1fr);
-  gap: 16px;
+  place-items: center;
+  font-weight: 800;
+  font-size: 13px;
+  background: var(--violet);
+  box-shadow: 0 0 14px rgba(139, 92, 246, 0.6);
+}
+
+.planet-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  box-shadow: inset -5px -4px 8px rgba(0, 0, 0, 0.5), 0 0 12px rgba(255, 255, 255, 0.15);
+}
+
+.rocket-idea {
+  margin-top: 12px !important;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.rocket-why {
+  margin-top: 8px !important;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+
+.rocket-question {
+  margin-top: 16px !important;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.rocket-card .ask-buttons {
+  margin-top: 14px;
 }
 
 .crew {
@@ -2122,10 +2350,44 @@ button {
 }
 
 .desk {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  width: min(440px, 46%);
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-radius: 28px;
+  border-radius: 24px;
+  z-index: 4;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(calc(100% + 24px));
+  transition: transform 0.55s var(--ease), opacity 0.4s ease;
+}
+
+.desk.open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+
+.desk-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink-soft);
+  transition: all 0.3s var(--ease);
+}
+
+.desk-close:hover {
+  color: var(--ink);
+  border-color: rgba(45, 226, 192, 0.5);
 }
 
 .desk-head {
@@ -2280,4 +2542,157 @@ button {
 .folder-setup p {
   margin: 0 0 14px;
   color: var(--ink-soft);
+}
+
+/* ---------- Hiring helpers ---------- */
+
+.hire-card {
+  top: 50%;
+  right: auto;
+  left: 50%;
+  width: min(460px, 80%);
+  transform: translate(-50%, -50%);
+  animation: hire-in 0.5s var(--ease) both;
+  z-index: 5;
+}
+
+.space:has(.desk.open) .hire-card {
+  right: auto;
+  left: calc((100% - 452px) / 2);
+}
+
+@keyframes hire-in {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(0.96); }
+}
+
+.hire-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 16px;
+  color: #06121a;
+  background: linear-gradient(135deg, var(--teal), var(--green));
+  box-shadow: 0 0 14px rgba(45, 226, 192, 0.5);
+}
+
+.hire-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.hire-own {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.hire-own input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.hire-own input:focus {
+  border-color: rgba(45, 226, 192, 0.55);
+}
+
+.hire-card .ask-buttons {
+  justify-content: space-between;
+}
+
+.crew-empty {
+  margin: 0 8px 6px;
+  font-size: 13px;
+  color: var(--ink-faint);
+}
+
+.desk-specialty {
+  margin-right: 8px;
+  white-space: nowrap;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  vertical-align: middle;
+  color: var(--teal);
+  background: rgba(45, 226, 192, 0.1);
+  border: 1px solid rgba(45, 226, 192, 0.25);
+}
+
+.card-close {
+  margin-left: auto;
+  border: none;
+  background: none;
+  color: var(--ink-faint);
+  font-size: 20px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.card-close:hover {
+  color: var(--ink);
+}
+
+/* ---------- Kepler: a project it set up ---------- */
+
+.created-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(45, 226, 192, 0.35);
+  background: rgba(45, 226, 192, 0.07);
+  animation: fade 0.5s ease both;
+}
+
+.created-star {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #fff, #ffe39a 35%, #ffb347 70%, rgba(255, 179, 71, 0));
+  box-shadow: 0 0 22px rgba(255, 210, 122, 0.7);
+  animation: crew-pulse 2.4s ease-in-out infinite;
+  --hue: 40;
+}
+
+.created-text {
+  flex: 1;
+  font-size: 14.5px;
+  color: var(--ink-soft);
+}
+
+.created-text strong {
+  color: var(--ink);
+}
+
+/* The conversation panel is narrow: a tool's command goes on its own line, cut short. */
+.desk .tool-chip {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.desk .tool-detail {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk .tool-chip {
+  border-radius: 16px;
 }

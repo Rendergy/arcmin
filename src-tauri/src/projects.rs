@@ -85,6 +85,11 @@ pub struct Project {
     pub folder: Option<String>,
     #[serde(default)]
     pub trust: Trust,
+    /// The plan Kepler made with the user: a short brief, and the features (future planets).
+    #[serde(default)]
+    pub brief: Option<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
 }
 
 /// An open window the user can take a picture of.
@@ -170,6 +175,8 @@ impl Projects {
                 window: None,
                 folder: None,
                 trust: Trust::Ask,
+                brief: None,
+                features: Vec::new(),
             };
             list.insert(0, project.clone());
             Ok(project)
@@ -213,6 +220,15 @@ impl Projects {
             let p = list.iter_mut().find(|p| p.id == id).ok_or("That project is gone.")?;
             p.folder = Some(folder.to_string_lossy().into_owned());
             p.updated = now();
+            Ok(p.clone())
+        })
+    }
+
+    pub fn set_plan(&self, app: &AppHandle, id: &str, brief: String, features: Vec<String>) -> Result<Project, String> {
+        self.edit(app, |list| {
+            let p = list.iter_mut().find(|p| p.id == id).ok_or("That project is gone.")?;
+            p.brief = (!brief.trim().is_empty()).then_some(brief);
+            p.features = features;
             Ok(p.clone())
         })
     }

@@ -43,12 +43,6 @@ pub(crate) fn kind_label(kind: &str) -> &'static str {
 }
 
 #[derive(Serialize)]
-struct CreateArgs {
-    name: String,
-    kind: String,
-}
-
-#[derive(Serialize)]
 struct MoveArgs {
     id: String,
     stage: String,
@@ -79,11 +73,16 @@ pub fn Board() -> impl IntoView {
     let dragging = RwSignal::new(None::<String>);
     let drop_column = RwSignal::new(None::<&'static str>);
     let nova = RwSignal::new(None::<String>);
-    let creating = RwSignal::new(false);
     let picturing = RwSignal::new(None::<Project>);
     let problem = RwSignal::new(None::<String>);
     // The project that's open, if any.
     let opened = RwSignal::new(None::<String>);
+    let nav = use_context::<crate::Nav>();
+    // Asked to open a project from elsewhere (like Kepler, after setting one up).
+    if let Some(id) = nav.and_then(|n| n.open_project.get_untracked()) {
+        nav.unwrap().open_project.set(None);
+        opened.set(Some(id));
+    }
 
     leptos::task::spawn_local(async move {
         match tauri::call::<_, Vec<Project>>("projects_list", &()).await {
@@ -178,7 +177,7 @@ pub fn Board() -> impl IntoView {
                     <Show when=move || loaded.get() && count() == 0>
                         <div class="empty-column">
                             {match stage {
-                                "planning" => "New projects start here.",
+                                "planning" => "New projects start here. Press New project and Kepler will plan one with you.",
                                 "building" => "Drag a project here when its helpers start building.",
                                 _ => "Finished projects land here.",
                             }}
@@ -189,8 +188,11 @@ pub fn Board() -> impl IntoView {
         }
     };
 
+    // The open project, once the list has it (it may still be loading). Only changes when a
+    // different project opens, so the project screen isn't rebuilt when the list updates.
+    let open_found = Memo::new(move |_| opened.get().filter(|id| projects.with(|l| l.iter().any(|p| &p.id == id))));
     let open_project = move || {
-        let id = opened.get()?;
+        let id = open_found.get()?;
         let project = projects.with_untracked(|l| l.iter().find(|p| p.id == id).cloned())?;
         Some(view! {
             <crate::project::ProjectView
@@ -215,7 +217,17 @@ pub fn Board() -> impl IntoView {
                     <h1>"Projects"</h1>
                     <p>"Drag a card to move it along. Each card shows your project's latest picture."</p>
                 </div>
-                <button class="primary" on:click=move |_| creating.set(true)>"New project"</button>
+                <button
+                    class="primary"
+                    title="Kepler plans it with you and sets it up"
+                    on:click=move |_| {
+                        if let Some(nav) = nav {
+                            nav.plan_new_project();
+                        }
+                    }
+                >
+                    "New project"
+                </button>
             </header>
             <Show when=move || problem.get().is_some()>
                 <p class="problem-line" on:click=move |_| problem.set(None)>{move || problem.get().unwrap_or_default()}</p>
@@ -223,17 +235,6 @@ pub fn Board() -> impl IntoView {
             <div class="columns">
                 {STAGES.iter().map(|&(stage, title)| column(stage, title)).collect_view()}
             </div>
-            <Show when=move || creating.get()>
-                <NewProject
-                    on_close=Callback::new(move |_: ()| creating.set(false))
-                    on_created=Callback::new(move |p: Project| {
-                        creating.set(false);
-                        let id = p.id.clone();
-                        projects.update(|l| l.insert(0, p));
-                        opened.set(Some(id));
-                    })
-                />
-            </Show>
             {move || picturing.get().map(|project| view! {
                 <WindowPicker
                     project=project
@@ -372,81 +373,6 @@ fn Card(
                 </div>
             </Show>
         </article>
-    }
-}
-
-#[component]
-fn NewProject(on_close: Callback<()>, on_created: Callback<Project>) -> impl IntoView {
-    let name = RwSignal::new(String::new());
-    let kind = RwSignal::new(None::<&'static str>);
-    let name_ref = NodeRef::<leptos::html::Input>::new();
-    Effect::new(move |_| {
-        if let Some(input) = name_ref.get() {
-            let _ = input.focus();
-        }
-    });
-    let working = RwSignal::new(false);
-    let problem = RwSignal::new(None::<String>);
-
-    let create = move |ev: web_sys::SubmitEvent| {
-        ev.prevent_default();
-        let Some(k) = kind.get_untracked() else {
-            problem.set(Some("Pick what kind of project it is.".into()));
-            return;
-        };
-        working.set(true);
-        let args = CreateArgs { name: name.get_untracked(), kind: k.into() };
-        leptos::task::spawn_local(async move {
-            match tauri::call::<_, Project>("project_create", &args).await {
-                Ok(p) => on_created.run(p),
-                Err(e) => problem.set(Some(e)),
-            }
-            working.set(false);
-        });
-    };
-
-    view! {
-        <div class="overlay" on:click=move |_| on_close.run(())>
-            <form class="dialog glass" on:click=|ev| ev.stop_propagation() on:submit=create>
-                <h2>"A new project"</h2>
-                <label class="field wide">
-                    <span>"What's it called?"</span>
-                    <input
-                        node_ref=name_ref
-                        placeholder="My space game"
-                        prop:value=move || name.get()
-                        on:input:target=move |ev| name.set(ev.target().value())
-                        autofocus
-                    />
-                </label>
-                <p class="dialog-label">"What are you making?"</p>
-                <div class="kinds">
-                    {KINDS
-                        .iter()
-                        .map(|&(k, label, detail)| {
-                            view! {
-                                <button type="button" class="choice kind" class:on=move || kind.get() == Some(k) on:click=move |_| kind.set(Some(k))>
-                                    <span class=format!("kind-icon {k}")></span>
-                                    <span class="choice-text">
-                                        <span class="choice-label">{label}</span>
-                                        <span class="choice-detail">{detail}</span>
-                                    </span>
-                                </button>
-                            }
-                        })
-                        .collect_view()}
-                </div>
-                <Show when=move || problem.get().is_some()>
-                    <p class="problem-line">{move || problem.get().unwrap_or_default()}</p>
-                </Show>
-                <div class="row end">
-                    <button type="button" class="ghost-button" on:click=move |_| on_close.run(())>"Cancel"</button>
-                    <button type="submit" class="primary" disabled=move || working.get() || name.with(|n| n.trim().is_empty()) || kind.get().is_none()>
-                        "Create project"
-                    </button>
-                </div>
-            </form>
-        </div>
     }
 }
 
