@@ -214,6 +214,12 @@ something outside it, you can still help, and you can mention that hiring a help
             }
         }
     }
+    let about = format!("{} {} {}", project.name, project.brief.as_deref().unwrap_or(""), project.features.join(" "));
+    extra.push_str(&format!(
+        "\n\nWhat you know about design for this kind of project. Use it for every screen you mock up or build; what the \
+user says they like comes first.\n\n{}",
+        crate::drawing::project_knowledge(&project.kind, &about)
+    ));
     let project = &project.name;
     format!(
         "You are {name}, one of the helpers building the project \"{project}\" inside Arcmin. Arcmin is a \
@@ -506,6 +512,9 @@ impl Helpers {
         if let Some(update) = self.notes_update(app, project, helper) {
             sent = format!("{sent}\n\n{update}");
         }
+        if !pictures.paths.is_empty() {
+            sent = format!("{sent}\n\n(From Arcmin, not the user: the pictures above are saved at {}.)", pictures.paths.join(" and "));
+        }
         self.write(helper, &json!({ "type": "user", "message": { "role": "user", "content": pictures.content(&sent) } }))?;
         if let Ok(mut runs) = self.runs.lock() {
             if let Some(run) = runs.get_mut(helper) {
@@ -611,6 +620,8 @@ impl Helpers {
             "AskUserQuestion",
             "--allowedTools",
             "mcp__starchart",
+            // They look up what similar projects look like before designing anything.
+            "WebSearch",
             // Claude in Chrome: helpers can open and test pages in the user's Chrome.
             "--chrome",
             "--mcp-config",

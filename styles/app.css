@@ -3917,9 +3917,52 @@ button.gallery-item:hover {
 
 .mockup-grid.n2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  max-width: 1100px;
+  max-width: 1500px;
   width: 100%;
   align-self: center;
+}
+
+.mockup-grid.n3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+
+/* Tall and square pictures stay short enough to see whole. */
+.mockup-grid.tall { max-width: calc(var(--n) * 38vh); align-self: center; }
+.mockup-grid.square { max-width: calc(var(--n) * 62vh); align-self: center; }
+
+@media (max-width: 900px) {
+  .mockup-page { padding: 20px 18px; }
+  .mockup-head { flex-wrap: wrap; gap: 12px; }
+  .mockup-grid.n2,
+  .mockup-grid.n3:not(.compare) { grid-template-columns: minmax(0, 1fr); }
+}
+
+.mockup-big {
+  display: flex;
+  justify-content: center;
+}
+
+.mockup-big img {
+  display: block;
+  height: 44vh;
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: 16px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+}
+
+/* The small row under the large picture. */
+.mockup-grid.compare { max-width: 104vh; align-self: center; }
+.mockup-grid.compare.tall { max-width: 76vh; }
+.mockup-grid.compare.square { max-width: 80vh; }
+.mockup-grid.compare.tall .mockup-frame,
+.mockup-grid.compare.square .mockup-frame { width: auto; height: 20vh; align-self: flex-start; }
+
+.mockup-number.favorite,
+.mockup-option.chosen .mockup-number.favorite {
+  color: #2b1a00;
+  background: #ffc94d;
 }
 
 .mockup-option {
@@ -3984,9 +4027,7 @@ button.gallery-item:hover {
 }
 
 .mockup-number {
-  position: absolute;
-  top: 8px;
-  left: 8px;
+  flex: none;
   min-width: 28px;
   height: 28px;
   padding: 0 8px;
@@ -3996,8 +4037,7 @@ button.gallery-item:hover {
   font-size: 14px;
   font-weight: 600;
   color: var(--ink);
-  background: rgba(6, 9, 22, 0.72);
-  backdrop-filter: blur(6px);
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .mockup-option.chosen .mockup-number {
@@ -4006,6 +4046,9 @@ button.gallery-item:hover {
 }
 
 .mockup-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 14px;
   color: var(--ink-soft);
 }
@@ -4018,8 +4061,11 @@ button.gallery-item:hover {
   position: sticky;
   bottom: 0;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
-  padding-top: 6px;
+  gap: 12px;
+  padding: 10px 0 4px;
 }
 
 .mockup-final {

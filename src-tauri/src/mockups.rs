@@ -1,28 +1,29 @@
-//! Design Mockups: before a helper builds something people will see, it sketches 10 directions
-//! with Image Studio. The user picks one, gets 4 deeper takes on it, picks again, then chooses
-//! between 2 final takes. The final pick is copied into the project folder and handed back to the
-//! helper as its visual reference.
+//! Design Mockups: before a helper builds something people will see, it offers 2 directions. The
+//! user picks one, which becomes their favorite; two more rounds each show 2 fine-tuned versions
+//! beside the favorite, and the user keeps it or switches. They can settle on the favorite early,
+//! skip, or say they don't like any (then the helper asks why before trying again). The favorite is
+//! copied into the project folder and handed back to the helper as its visual reference.
+//!
+//! Screens (menus, websites, apps, icons) are drawn by Claude as real layouts (drawing.rs). Places
+//! and objects are painted by Image Studio, and later rounds start from the favorite's picture.
 //!
 //! Sets live in the project's Arcmin folder: projects/<id>/mockups/<set>/set.json, beside the
-//! pictures. The helper writes round one's descriptions; Arcmin writes the deeper rounds with
+//! pictures. The helper writes round one's descriptions; Arcmin writes the later rounds with
 //! Claude, so the user never waits on the helper between rounds.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-use base64::Engine as _;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::drawing;
 use crate::images::{self, Out, Paint};
-use crate::profiles::{self, Profiles};
 
 /// How many pictures each round has.
-pub const ROUNDS: [usize; 3] = [10, 4, 2];
+pub const ROUNDS: [usize; 3] = [2, 2, 2];
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Shot {
@@ -40,7 +41,15 @@ pub struct Shot {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Round {
     pub shots: Vec<Shot>,
+    /// The picture picked this round (none if the user kept the favorite they had).
     pub pick: Option<usize>,
+}
+
+/// Where the user's favorite is: which round, and which picture in it.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Favorite {
+    pub round: usize,
+    pub shot: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -51,16 +60,27 @@ pub struct MockupSet {
     pub helper_name: String,
     pub subject: String,
     pub brief: String,
-    /// Where it will be built ("roblox", "game", "website", "app" or "other"), which sets the art style.
+    /// Where it will be built ("roblox", "game", "website", "app", "software" or "other"), which sets the art style.
     #[serde(default)]
     pub made_in: String,
+    /// "screen" (drawn as a real layout) or "scene" (painted).
+    #[serde(default = "scene")]
+    pub kind: String,
+    /// What the helper found out about similar projects that are out now.
+    #[serde(default)]
+    pub research: String,
+    /// Pictures to look at while drawing (ones the user shared), copied beside the set.
+    #[serde(default)]
+    pub references: Vec<String>,
     /// "square", "wide" or "tall".
     pub shape: String,
     pub created: u64,
     pub rounds: Vec<Round>,
     /// "needs_setup" (Image Studio isn't downloaded), "painting", "picking", "thinking" (writing
-    /// the next round), "done" or "skipped".
+    /// the next round), "done", "skipped" or "rejected" (the user liked none of them).
     pub state: String,
+    #[serde(default)]
+    pub favorite: Option<Favorite>,
     /// The final picture, in the project folder.
     #[serde(default)]
     pub final_path: Option<String>,
@@ -68,10 +88,53 @@ pub struct MockupSet {
     pub problem: Option<String>,
 }
 
+fn scene() -> String {
+    "scene".into()
+}
+
 impl MockupSet {
-    fn open(&self) -> bool {
-        !matches!(self.state.as_str(), "done" | "skipped")
+    pub fn open(&self) -> bool {
+        !matches!(self.state.as_str(), "done" | "skipped" | "rejected")
     }
+
+    fn drawn(&self) -> bool {
+        self.kind == "screen"
+    }
+
+    /// The user's favorite so far. Sets from before favorites were kept use the last pick.
+    fn favorite(&self) -> Option<Favorite> {
+        self.favorite.or_else(|| {
+            self.rounds.iter().enumerate().rev().find_map(|(round, r)| r.pick.map(|shot| Favorite { round, shot }))
+        })
+    }
+
+    fn favorite_shot(&self) -> Option<&Shot> {
+        self.favorite().and_then(|f| self.rounds.get(f.round)?.shots.get(f.shot))
+    }
+
+    /// Answer the round on screen: a picture from it, or None to keep the favorite.
+    fn answer(&mut self, index: Option<usize>) -> bool {
+        if self.state != "picking" || self.rounds.is_empty() {
+            return false;
+        }
+        let round = self.rounds.len() - 1;
+        let before = self.favorite();
+        match index {
+            Some(shot) if self.rounds[round].shots.get(shot).is_some_and(|s| s.state == "done") => {
+                self.rounds[round].pick = Some(shot);
+                self.favorite = Some(Favorite { round, shot });
+            }
+            None if before.is_some() => self.favorite = before,
+            _ => return false,
+        }
+        self.state = if round + 1 < ROUNDS.len() { "thinking".into() } else { "done".into() };
+        true
+    }
+}
+
+/// The page a drawn picture was photographed from.
+fn page_of(shot: &Shot) -> PathBuf {
+    Path::new(&shot.path).with_extension("html")
 }
 
 #[derive(Default)]
@@ -118,14 +181,11 @@ pub fn read_all(dir: &Path) -> Vec<MockupSet> {
     list
 }
 
-/// Picture sizes: smaller sketches in round one, full size after.
-fn size(shape: &str, round: usize) -> (u32, u32) {
-    match (shape, round) {
-        ("wide", 0) => (640, 384),
-        ("tall", 0) => (384, 640),
-        (_, 0) => (512, 512),
-        ("wide", _) => (1024, 576),
-        ("tall", _) => (576, 1024),
+/// Painted picture sizes.
+fn size(shape: &str) -> (u32, u32) {
+    match shape {
+        "wide" => (1024, 576),
+        "tall" => (576, 1024),
         _ => (768, 768),
     }
 }
@@ -154,11 +214,16 @@ fn mentions_people(text: &str) -> Option<String> {
 /// Where it will be built, from the call, or guessed from its words.
 fn made_in(input: &Value) -> String {
     let given = text(input, "made_in", 20).to_lowercase();
-    if ["roblox", "game", "website", "app", "other"].contains(&given.as_str()) {
+    if ["roblox", "game", "website", "app", "software", "other"].contains(&given.as_str()) {
         return given;
     }
     let all = input.to_string().to_lowercase();
     if all.contains("roblox") { "roblox".into() } else { "other".into() }
+}
+
+/// Is it a screen to draw or a scene to paint? Websites, apps and software are always screens.
+fn kind(input: &Value) -> &'static str {
+    if matches!(made_in(input).as_str(), "website" | "app" | "software") || text(input, "kind", 10) == "screen" { "screen" } else { "scene" }
 }
 
 /// Words the painter turns into writing on the picture (it paints "SPAWN" on a wall when asked for a
@@ -208,30 +273,20 @@ fn no_writing(prompt: &str) -> String {
     text.replace(" ,", ",").replace(" .", ".").replace(",,", ",").replace(",.", ".")
 }
 
-/// The painter's description: the picture as it would really look where it's built, never photo-real,
-/// never with people in it, and never with writing on it.
+/// The painter's description: the picture as it would really look where it's built, plain and
+/// buildable, never with people in it, and never with writing on it. Only says what to show: the
+/// painter adds whatever is named, even after "no".
 fn styled(made_in: &str, prompt: &str) -> String {
     let p = no_writing(prompt.trim().trim_end_matches('.'));
     match made_in {
-        "roblox" => format!(
-            "A blocky 3D game level made of simple plastic parts: {p}. Blocks, wedges and cylinders with smooth plastic and glowing materials, flat clean colors, low detail, soft lighting. Every \
-             sign is a blank solid-color panel. Empty, nobody around."
-        ),
-        "game" => format!(
-            "A level being built in a game editor, seen before anyone joins: {p}. Game-ready low-poly art, simple chunky shapes, clean bright colors, \
-             simple textures, soft lighting. Every sign is a blank solid-color panel. Empty, nobody around."
-        ),
-        "website" => format!(
-            "Website design mockup, a full browser page: {p}. Clean flat UI, simple shapes and illustrations, plain gray bars \
-             in place of any writing."
-        ),
-        "app" => format!(
-            "Mobile app screen design mockup: {p}. Clean flat UI, simple icons and illustrations, plain gray bars in place \
-             of any writing."
+        "roblox" | "game" => format!(
+            "Simple toy-like low-poly 3D world for a casual game, made of large plain boxes, cylinders and wedges in solid \
+             matte colors, smooth untextured surfaces, thin soft shadows, bright midday light, seen at eye level from a \
+             short distance: {p}. Every sign is a blank solid-color panel. Empty, nobody around."
         ),
         _ => format!(
-            "{p}. Stylized digital illustration, not a photo, simple clean shapes. Every sign is a blank solid-color panel. \
-             Empty, nobody around."
+            "Flat hand-made illustration in clean solid color shapes with one shade of shadow: {p}. Every sign is a blank \
+             solid-color panel. Empty, nobody around."
         ),
     }
 }
@@ -241,23 +296,48 @@ pub fn check(input: &Value) -> Result<(), String> {
     if text(input, "subject", 80).is_empty() {
         return Err("Say what the mockups are of, in a few words (the subject).".into());
     }
-    let options = input["options"].as_array().ok_or("Give 10 options.")?;
+    if text(input, "research", 3000).len() < 150 {
+        return Err("Look first, then design. Find at least 3 real, popular, current products like this one (and read \
+                    design/research.md if it's there), then put what you found in research: their names and the \
+                    layouts, shapes, colors and lettering they share."
+            .into());
+    }
+    let options = input["options"].as_array().ok_or("Give 2 options.")?;
     if options.len() != ROUNDS[0] {
-        return Err(format!("Give exactly {} options, each a clearly different direction. You gave {}.", ROUNDS[0], options.len()));
+        return Err(format!("Give exactly {} options: your two best, clearly different. You gave {}.", ROUNDS[0], options.len()));
     }
     if options.iter().any(|o| text(o, "prompt", 1200).is_empty()) {
         return Err("Every option needs a prompt: a full description of the picture.".into());
     }
-    for (i, o) in options.iter().enumerate() {
-        if let Some(word) = mentions_people(&text(o, "prompt", 1200)) {
-            return Err(format!(
-                "Option {} mentions \"{word}\". Mockups never show people: describe the place or thing empty, with nobody \
-                 in it (for example \"spawn pad\", not \"player spawn pad\"). Send all 10 again.",
-                i + 1
-            ));
+    if kind(input) == "screen" {
+        if drawing::browser().is_none() {
+            return Err("This computer has no Microsoft Edge or Google Chrome to show drawn mockups with. Go ahead without mockups.".into());
+        }
+    } else {
+        if !images::SUPPORTED {
+            return Err("This computer can't paint places or objects yet, only screens. Go ahead without mockups.".into());
+        }
+        for (i, o) in options.iter().enumerate() {
+            if let Some(word) = mentions_people(&text(o, "prompt", 1200)) {
+                return Err(format!(
+                    "Option {} mentions \"{word}\". Painted mockups never show people: describe the place or object empty, with \
+                     nobody in it (for example \"spawn pad\", not \"player spawn pad\"). Send both again.",
+                    i + 1
+                ));
+            }
+        }
+    }
+    for path in references(input) {
+        if !path.is_absolute() || !path.is_file() || drawing::picture_block(&path).is_none() {
+            return Err(format!("The reference picture {} can't be opened. Give full paths to PNG, JPG or WebP files.", path.display()));
         }
     }
     Ok(())
+}
+
+/// The pictures the helper wants looked at while drawing.
+fn references(input: &Value) -> Vec<PathBuf> {
+    input["references"].as_array().map(|a| a.iter().filter_map(Value::as_str).take(4).map(PathBuf::from).collect()).unwrap_or_default()
 }
 
 impl Mockups {
@@ -299,10 +379,27 @@ impl Mockups {
         if check(input).is_err() {
             return;
         }
+        let (kind, made_in) = (kind(input), made_in(input));
         let shape = match text(input, "shape", 10).as_str() {
             "wide" => "wide",
             "tall" => "tall",
+            "" if made_in == "app" => "tall",
+            "" if kind == "screen" => "wide",
             _ => "square",
+        };
+        let id = format!("m{:x}", nanos());
+        // Kept beside the set, so later rounds can look at them even if the originals move.
+        let references = match set_dir(app, project, &id) {
+            Ok(dir) if std::fs::create_dir_all(&dir).is_ok() => references(input)
+                .iter()
+                .enumerate()
+                .filter_map(|(i, from)| {
+                    let to = dir.join(format!("reference-{}.{}", i + 1, from.extension()?.to_str()?.to_lowercase()));
+                    std::fs::copy(from, &to).ok()?;
+                    Some(to.to_string_lossy().into_owned())
+                })
+                .collect(),
+            _ => Vec::new(),
         };
         let shots = input["options"]
             .as_array()
@@ -323,23 +420,27 @@ impl Mockups {
             })
             .unwrap_or_default();
         let set = MockupSet {
-            id: format!("m{:x}", nanos()),
+            id,
             project: project.to_string(),
             helper: helper.to_string(),
             helper_name: helper_name.to_string(),
             subject: text(input, "subject", 80),
-            brief: text(input, "brief", 600),
-            made_in: made_in(input),
+            brief: text(input, "brief", 1500),
+            made_in,
+            kind: kind.into(),
+            research: text(input, "research", 3000),
+            references,
             shape: shape.into(),
             created: now(),
             rounds: vec![Round { shots, pick: None }],
-            state: if images::is_ready(app) { "painting".into() } else { "needs_setup".into() },
+            state: if kind == "screen" || images::is_ready(app) { "painting".into() } else { "needs_setup".into() },
+            favorite: None,
             final_path: None,
             problem: None,
         };
         self.save(app, &set);
         if set.state == "painting" {
-            paint_round(app, project, &set.id);
+            make_round(app, &set);
         }
     }
 
@@ -348,62 +449,251 @@ impl Mockups {
         if !images::is_ready(app) {
             return Err("Image Studio needs its one-time download first.".into());
         }
-        self.update(app, project, set, |s| {
-            if s.state == "needs_setup" {
-                s.state = "painting".into();
-            }
-        })
-        .ok_or("That mockup set is gone.")?;
-        paint_round(app, project, set);
-        Ok(())
-    }
-
-    /// The user picked a picture in the current round.
-    pub fn pick(&self, app: &AppHandle, project: &str, set: &str, index: usize) -> Result<(), String> {
+        let mut waiting = false;
         let s = self
             .update(app, project, set, |s| {
-                if s.state != "picking" {
-                    return;
-                }
-                let round = s.rounds.len() - 1;
-                if let Some(r) = s.rounds.last_mut() {
-                    if index < r.shots.len() && r.shots[index].state == "done" {
-                        r.pick = Some(index);
-                        s.state = if round + 1 < ROUNDS.len() { "thinking".into() } else { "done".into() };
-                    }
+                if s.state == "needs_setup" {
+                    s.state = "painting".into();
+                    waiting = true;
                 }
             })
             .ok_or("That mockup set is gone.")?;
-        match s.state.as_str() {
-            "thinking" => {
-                let app = app.clone();
-                let (project, set) = (project.to_string(), set.to_string());
-                std::thread::spawn(move || next_round(&app, &project, &set));
-                Ok(())
-            }
-            "done" => finish(app, &s),
-            _ => Err("Pick one of the finished pictures.".into()),
+        if waiting {
+            make_round(app, &s);
+        }
+        Ok(())
+    }
+
+    /// The user answered the round: one of its pictures, or None to keep the favorite they had.
+    pub fn pick(&self, app: &AppHandle, project: &str, set: &str, index: Option<usize>) -> Result<(), String> {
+        let mut answered = false;
+        let s = self.update(app, project, set, |s| answered = s.answer(index)).ok_or("That mockup set is gone.")?;
+        if !answered {
+            return Err("Pick one of the finished pictures.".into());
+        }
+        if s.state == "done" {
+            return finish(app, &s);
+        }
+        let app = app.clone();
+        std::thread::spawn(move || next_round(&app, &s.project, &s.id));
+        Ok(())
+    }
+
+    /// The user already loves their favorite: use it now, without the rounds that are left.
+    pub fn use_favorite(&self, app: &AppHandle, project: &str, set: &str) -> Result<(), String> {
+        let mut settled = false;
+        let s = self
+            .update(app, project, set, |s| {
+                if s.open() && s.favorite().is_some() {
+                    s.favorite = s.favorite();
+                    s.state = "done".into();
+                    settled = true;
+                }
+            })
+            .ok_or("That mockup set is gone.")?;
+        if !settled {
+            return Err("Pick a favorite first.".into());
+        }
+        self.stop_painting(set);
+        finish(app, &s)
+    }
+
+    /// The user likes none of them: the helper finds out why before making new ones.
+    pub fn reject(&self, app: &AppHandle, project: &str, set: &str) -> Result<(), String> {
+        let mut rejected = false;
+        let s = self
+            .update(app, project, set, |s| {
+                if s.open() {
+                    s.state = "rejected".into();
+                    rejected = true;
+                }
+            })
+            .ok_or("That mockup set is gone.")?;
+        if !rejected {
+            return Ok(());
+        }
+        self.stop_painting(set);
+        app.state::<crate::helpers::Helpers>().send_from_arcmin(app, project, &s.helper, &rejected_text(&s), "You didn't like any of the mockups")
+    }
+
+    /// Stop the painter if it's working on this set. (Drawings notice by themselves.)
+    fn stop_painting(&self, set: &str) {
+        if self.painting.lock().ok().and_then(|p| p.clone()).as_deref() == Some(set) {
+            self.slot.stop();
         }
     }
 
     /// The user would rather skip the mockups: the helper goes ahead on its own judgment.
     pub fn skip(&self, app: &AppHandle, project: &str, set: &str) -> Result<(), String> {
+        let mut skipped = false;
         let s = self
             .update(app, project, set, |s| {
                 if s.open() {
                     s.state = "skipped".into();
+                    skipped = true;
                 }
             })
             .ok_or("That mockup set is gone.")?;
-        if self.painting.lock().ok().and_then(|p| p.clone()).as_deref() == Some(set) {
-            self.slot.stop();
+        if !skipped {
+            return Ok(());
         }
+        self.stop_painting(set);
         let text = format!(
             "The user skipped the Design Mockups for \"{}\". Go ahead and design it with your own judgment.",
             s.subject
         );
         app.state::<crate::helpers::Helpers>().send_from_arcmin(app, project, &s.helper, &text, "You skipped the mockups")
     }
+}
+
+/// What the helper hears when the user likes none of the mockups.
+fn rejected_text(s: &MockupSet) -> String {
+    let mut seen = String::new();
+    for shot in s.rounds.iter().flat_map(|r| &r.shots).filter(|x| x.state == "done") {
+        seen.push_str(&format!("\n- {}: {}", shot.label, shot.prompt));
+    }
+    let closest = match s.favorite_shot() {
+        Some(f) => format!("\nThe closest so far was \"{}\", but it isn't right either.", f.label),
+        None => String::new(),
+    };
+    format!(
+        "The user looked at the Design Mockups for \"{subject}\" and doesn't like any of them. They saw:{seen}{closest}\n\n\
+         Don't start new mockups yet, and don't build the look. First find out why: ask one short question with a \
+         <choices multi> block whose answers fit these pictures (for example the colors, the shapes, too busy, too plain, \
+         the lettering, the wrong mood, not like the games or sites they had in mind). Then, if you need it, ask one more to \
+         pin down what they want instead, and invite them to paste a picture of something they like. When you know, start \
+         new mockups that clearly answer what they said.",
+        subject = s.subject
+    )
+}
+
+/// Make the pictures of the set's latest round, in the background.
+fn make_round(app: &AppHandle, s: &MockupSet) {
+    if s.drawn() {
+        draw_round(app, &s.project, &s.id);
+    } else {
+        paint_round(app, &s.project, &s.id);
+    }
+}
+
+/// The round's pictures are all finished: it's the user's turn. If none came out, a later round
+/// still offers the favorite; a first round is dropped and the helper told, so nobody waits for
+/// nothing.
+fn round_ready(app: &AppHandle, project: &str, set: &str) {
+    let mut failed = false;
+    let s = app.state::<Mockups>().update(app, project, set, |s| {
+        if s.state != "painting" {
+            return;
+        }
+        let any = s.rounds.last().is_some_and(|r| r.shots.iter().any(|x| x.state == "done"));
+        if any || s.favorite().is_some() {
+            s.state = "picking".into();
+        } else {
+            s.state = "skipped".into();
+            failed = true;
+        }
+    });
+    if let Some(s) = s.filter(|_| failed) {
+        let why = s.problem.clone().unwrap_or_default();
+        let text = format!(
+            "The Design Mockups for \"{}\" couldn't be made. {why}\nTell the user in one short line, and ask with a choices block \
+             whether to try the mockups again or go ahead without them.",
+            s.subject
+        );
+        let note = format!("The mockups for {} couldn't be made. {why}", s.subject);
+        let _ = app.state::<crate::helpers::Helpers>().send_from_arcmin(app, project, &s.helper, &text, note.trim());
+    }
+}
+
+/// What the artist is asked for: one picture of the set's latest round.
+fn drawing_request(s: &MockupSet, shot: &Shot, page: Option<&str>) -> String {
+    let (width, height) = drawing::size(&s.shape);
+    let phone = if s.shape == "tall" { " (a phone screen drawn large: make everything about 1.35 times its usual size)" } else { "" };
+    let mut ask = format!(
+        "Size: {width} x {height} px{phone}.\nSubject: {}\nAbout it: {}\n\nWhat similar projects that are out now look like:\n{}\n\n{}\n",
+        s.subject,
+        if s.brief.is_empty() { "(no more detail)" } else { &s.brief },
+        s.research,
+        drawing::knowledge(&s.made_in)
+    );
+    if !s.references.is_empty() {
+        ask.push_str(
+            "\nThe pictures above are what the user likes or competes with. Match how they feel: their layout habits, shapes, \
+             outlines, colors and lettering. Make it this project's own: don't copy their names, logos or exact artwork.\n",
+        );
+    }
+    match page {
+        Some(page) => ask.push_str(&format!(
+            "\nThe user picked the design below as their favorite. Make a fine-tuned version of it with this change: {}\nKeep \
+             everything else that makes it what it is, so it's clearly the same design, improved. Reply with the whole new page.\n\n{page}",
+            shot.prompt
+        )),
+        None => ask.push_str(&format!("\nDraw this direction, \"{}\": {}", shot.label, shot.prompt)),
+    }
+    ask
+}
+
+/// Draw the latest round's pictures, both at once.
+fn draw_round(app: &AppHandle, project: &str, set: &str) {
+    let (app, project, set) = (app.clone(), project.to_string(), set.to_string());
+    std::thread::spawn(move || {
+        let mockups = app.state::<Mockups>();
+        let Some(s) = mockups.update(&app, &project, &set, |s| {
+            if let Some(r) = s.rounds.last_mut() {
+                r.shots.iter_mut().for_each(|x| x.state = "painting".into());
+            }
+        }) else {
+            return;
+        };
+        let round = s.rounds.len() - 1;
+        let page = (round > 0).then(|| s.favorite_shot().and_then(|f| std::fs::read_to_string(page_of(f)).ok())).flatten();
+        std::thread::scope(|scope| {
+            for index in 0..s.rounds[round].shots.len() {
+                let (app, s, page) = (&app, &s, page.as_deref());
+                scope.spawn(move || {
+                    let result = draw_shot(app, s, round, index, page);
+                    app.state::<Mockups>().update(app, &s.project, &s.id, |s| {
+                        if let Some(x) = s.rounds.get_mut(round).and_then(|r| r.shots.get_mut(index)) {
+                            x.state = if result.is_ok() { "done".into() } else { "failed".into() };
+                        }
+                        if let Err(why) = result {
+                            if !why.is_empty() {
+                                s.problem = Some(why);
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        round_ready(&app, &project, &set);
+    });
+}
+
+/// Draw one picture, look at it, and fix what came out wrong.
+fn draw_shot(app: &AppHandle, s: &MockupSet, round: usize, index: usize, page: Option<&str>) -> Result<(), String> {
+    let dir = set_dir(app, &s.project, &s.id)?;
+    let out = dir.join(format!("r{}-{}.png", round + 1, index + 1));
+    let size = drawing::size(&s.shape);
+    let model = crate::settings::get(app).helper_model;
+    let stop = || read_set(&dir).is_some_and(|s| s.state != "painting");
+    let look_at: Vec<PathBuf> = s.references.iter().map(PathBuf::from).collect();
+    let drawn = drawing::draw(app, &model, &drawing_request(s, &s.rounds[round].shots[index], page), &look_at, &stop)?;
+    drawing::photograph(&drawn, &out, size)?;
+    std::fs::write(out.with_extension("html"), &drawn).map_err(|e| e.to_string())?;
+    app.state::<Mockups>().update(app, &s.project, &s.id, |s| {
+        if let Some(x) = s.rounds.get_mut(round).and_then(|r| r.shots.get_mut(index)) {
+            x.state = "checking".into();
+            x.path = out.to_string_lossy().into_owned();
+            x.tries = 1;
+        }
+    });
+    // If the second look or its photo fails, the first drawing stands.
+    if let Some(fixed) = drawing::look_again(app, &model, &drawn, &out, &stop) {
+        if drawing::photograph(&fixed, &out, size).is_ok() {
+            let _ = std::fs::write(out.with_extension("html"), &fixed);
+        }
+    }
+    Ok(())
 }
 
 /// Paint every picture still waiting in the set's latest round, one at a time, in the background.
@@ -424,15 +714,7 @@ fn paint_round(app: &AppHandle, project: &str, set: &str) {
                     std::thread::sleep(std::time::Duration::from_millis(300));
                     continue;
                 }
-                mockups.update(&app, &project, &set, |s| {
-                    let r = s.rounds.last().map(|r| r.shots.iter().filter(|x| x.state == "done").count()).unwrap_or(0);
-                    if r == 0 {
-                        s.state = "skipped".into();
-                        s.problem = Some("None of the pictures could be painted.".into());
-                    } else {
-                        s.state = "picking".into();
-                    }
-                });
+                round_ready(&app, &project, &set);
                 return;
             };
             let shot = s.rounds[round].shots[index].clone();
@@ -441,9 +723,14 @@ fn paint_round(app: &AppHandle, project: &str, set: &str) {
                     x.state = "painting".into();
                 }
             });
-            let (width, height) = size(&s.shape, round);
+            let (width, height) = size(&s.shape);
             let out = dir.join(format!("r{}-{}.png", round + 1, index + 1));
-            let job = Paint { prompt: styled(&s.made_in, &shot.prompt), width, height, seed: images::random_seed(), out: out.clone(), preview: None };
+            // Later rounds start from the favorite, and stay closer to it each time.
+            let from = (round > 0)
+                .then(|| s.favorite_shot().map(|f| (PathBuf::from(&f.path), if round == 1 { 0.75 } else { 0.65 })))
+                .flatten()
+                .filter(|(p, _)| p.exists());
+            let job = Paint { prompt: styled(&s.made_in, &shot.prompt), width, height, seed: images::random_seed(), out: out.clone(), preview: None, from };
             if let Ok(mut p) = mockups.painting.lock() {
                 *p = Some(set.clone());
             }
@@ -492,98 +779,96 @@ fn paint_round(app: &AppHandle, project: &str, set: &str) {
     });
 }
 
-/// Write the next round's descriptions from the user's pick, then paint them.
+/// Write the next round's descriptions from the user's favorite, then make them.
 fn next_round(app: &AppHandle, project: &str, set: &str) {
     let mockups = app.state::<Mockups>();
     let Some(s) = set_dir(app, project, set).ok().and_then(|d| read_set(&d)) else { return };
-    let round = s.rounds.len();
-    let Some(picked) = s.rounds.last().and_then(|r| r.pick.and_then(|i| r.shots.get(i).cloned())) else { return };
-    let count = ROUNDS[round];
-    let shots = write_takes(app, &s, &picked, round, count).into_iter().map(|(label, prompt)| Shot { label, prompt, state: "waiting".into(), path: String::new(), tries: 0 }).collect();
-    mockups.update(app, project, set, |s| {
-        s.rounds.push(Round { shots, pick: None });
-        s.state = "painting".into();
+    let Some(favorite) = s.favorite_shot().cloned() else { return };
+    let takes = write_takes(app, &s, &favorite);
+    let shots = takes.into_iter().map(|(label, prompt)| Shot { label, prompt, state: "waiting".into(), path: String::new(), tries: 0 }).collect();
+    let mut started = false;
+    let s = mockups.update(app, project, set, |s| {
+        // The user may have settled, skipped or said no while this was being written.
+        if s.state == "thinking" {
+            s.rounds.push(Round { shots, pick: None });
+            s.state = "painting".into();
+            s.problem = None;
+            started = true;
+        }
     });
-    paint_round(app, project, set);
+    if let Some(s) = s.filter(|_| started) {
+        make_round(app, &s);
+    }
 }
 
-/// The deeper takes on the user's pick: Claude writes them; if it can't, Arcmin varies the
-/// picked description itself.
-fn write_takes(app: &AppHandle, s: &MockupSet, picked: &Shot, round: usize, count: usize) -> Vec<(String, String)> {
-    let what = if round == 1 {
-        "Go deeper on this exact direction: keep its style, palette, materials and mood, and show the subject in more depth. \
-         Each take shows something different: a wide establishing view, a closer view of its most important part, \
-         an inside or detail view, and a view from another angle or time of day."
+/// Two fine-tuned versions of the favorite: Claude looks at it and writes them; if it can't, Arcmin
+/// uses two changes that suit anything.
+fn write_takes(app: &AppHandle, s: &MockupSet, favorite: &Shot) -> Vec<(String, String)> {
+    let round = s.rounds.len();
+    let count = ROUNDS[round.min(ROUNDS.len() - 1)];
+    let passed: Vec<String> = s
+        .rounds
+        .iter()
+        .flat_map(|r| &r.shots)
+        .filter(|x| x.state == "done" && x.path != favorite.path)
+        .map(|x| format!("- {}: {}", x.label, x.prompt))
+        .collect();
+    let how = if round == 1 {
+        "Write two fine-tuned versions of it. Both keep its idea, style and main colors. One changes how things are arranged, \
+         shaped or sized; the other changes the color balance, weight or finish. Each change should be easy to see side by side."
     } else {
-        "Make the two most polished, final versions of this exact design: same style, palette and layout, with richer detail, \
-         cleaner shapes and stronger lighting. The two should differ only in one clear way (for example camera angle or color accents), \
-         so the user can choose."
+        "This is the last round. Write two closely related versions that each try one clear improvement the user hasn't seen \
+         yet. Learn from what they passed over: move away from it, toward what their favorite does well."
+    };
+    let what = if s.drawn() {
+        "Each description says only what to change in the favorite, concretely (what moves, its new size, color or shape), in \
+         under 60 words."
+    } else {
+        "Each description is the whole picture again with the change worked in: shapes, colors, materials, layout, light and \
+         camera, in under 80 words. Never put people, avatars, players or characters in it, and no writing of any kind (no \
+         signs with words, labels, logos or numbers). Leave out art style words; they're added later."
     };
     let ask = format!(
-        "You write descriptions for an image generator (FLUX) for design mockups.\n\
-         Subject: {subject}\nAbout it: {brief}\n\
-         The user picked this mockup: \"{prompt}\"\n\n{what}\n\n\
-         Write exactly {count} descriptions. Each is one paragraph under 80 words describing the picture itself \
-         (not a UI around it, unless the subject is a UI): the subject's shapes, colors, materials, layout, lighting, \
-         mood and camera. Leave out art style and rendering words; they're added later. Never put people, avatars, \
-         players, characters or crowds in it, and no writing of any kind (no signs with words, labels, logos or \
-         numbers): the place or thing is empty, with nobody around. Reply with only {count} lines, each formatted as \
-         Label | description, where Label is 2 to 4 words. No numbering, no other text.",
+        "The picture is the user's favorite design mockup so far, for \"{subject}\".\nAbout it: {brief}\nIt was made from: \
+         \"{prompt}\"\n\nThe user passed over these:\n{passed}\n\nWhat similar projects look like:\n{research}\n\n{how} Suggest \
+         only what a good designer who knows these products would: simple, believable, buildable. No glow, glass, shine or \
+         extra decoration.\n\n{what}\n\nReply with only {count} lines, each formatted as Label | description, where Label is 2 \
+         to 4 words. No numbering, no other text.",
         subject = s.subject,
         brief = if s.brief.is_empty() { "(no more detail)" } else { &s.brief },
-        prompt = picked.prompt,
+        prompt = favorite.prompt,
+        passed = if passed.is_empty() { "(nothing)".to_string() } else { passed.join("\n") },
+        research = s.research,
     );
-    let mut takes = ask_claude(app, &ask)
-        .map(|reply| {
-            reply
-                .lines()
-                .filter_map(|l| {
-                    let (label, prompt) = l.split_once('|')?;
-                    let label = label.trim().trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-' || c == ' ').trim();
-                    let prompt = prompt.trim();
-                    (!label.is_empty() && prompt.len() > 20 && mentions_people(prompt).is_none())
-                        .then(|| (label.chars().take(40).collect(), prompt.chars().take(1200).collect()))
-                })
-                .collect::<Vec<(String, String)>>()
-        })
-        .unwrap_or_default();
+    let mut content: Vec<Value> = drawing::picture_block(Path::new(&favorite.path)).into_iter().collect();
+    content.push(json!({ "type": "text", "text": ask }));
+    let dir = set_dir(app, &s.project, &s.id).ok();
+    let stop = || dir.as_deref().and_then(read_set).is_some_and(|s| s.state != "thinking");
+    let reply = drawing::ask(app, "sonnet", "You are a senior designer fine-tuning a design with its owner.", content, &stop).unwrap_or_default();
+    let mut takes = read_takes(&reply, s.drawn());
     takes.truncate(count);
-    let fallback: [(&str, &str); 4] = if round == 1 {
-        [
-            ("Wide view", "wide establishing view, the whole subject in its setting"),
-            ("Close look", "closer view of its most important part, rich detail"),
-            ("Inside", "inside view, interior detail"),
-            ("New angle", "seen from a low dramatic angle, different time of day"),
-        ]
-    } else {
-        [
-            ("Final A", "polished final render, crisp detail, strong lighting"),
-            ("Final B", "polished final render from a slightly different angle, crisp detail, strong lighting"),
-            ("", ""),
-            ("", ""),
-        ]
-    };
-    for (label, extra) in fallback.iter().skip(takes.len()).take(count - takes.len().min(count)) {
-        takes.push((label.to_string(), format!("{}, {extra}", picked.prompt)));
+    let spare: [(&str, &str); 2] = [
+        ("Bigger and simpler", "fewer, larger shapes with more space between them"),
+        ("Warmer colors", "the same colors a little warmer and lighter, with softer contrast"),
+    ];
+    for (label, change) in spare.iter().skip(takes.len()).take(count - takes.len()) {
+        takes.push((label.to_string(), if s.drawn() { change.to_string() } else { format!("{}, {change}", favorite.prompt) }));
     }
     takes
 }
 
-fn ask_claude(app: &AppHandle, ask: &str) -> Option<String> {
-    let profile = app.state::<Profiles>().current(app)?;
-    let mut cmd = Command::new(crate::kepler::claude_program());
-    if let Some(claude) = profiles::claude_dir(app, &profile) {
-        cmd.env("CLAUDE_CONFIG_DIR", claude);
-    }
-    let work = profiles::profile_dir(app, &profile.id).ok()?.join("images").join("work");
-    let _ = std::fs::create_dir_all(&work);
-    // The request goes first: the tool list after it takes every word that follows.
-    cmd.arg("-p").arg(ask);
-    cmd.args(["--model", "haiku", "--output-format", "text", "--strict-mcp-config", "--disallowedTools", "Bash", "PowerShell", "Write", "Edit", "Read", "Glob", "Grep", "WebSearch", "WebFetch"]);
-    cmd.current_dir(work).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    profiles::no_window(&mut cmd);
-    let out = cmd.output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
+/// Read "Label | description" lines. Painted descriptions that mention people are left out.
+fn read_takes(reply: &str, drawn: bool) -> Vec<(String, String)> {
+    reply
+        .lines()
+        .filter_map(|l| {
+            let (label, prompt) = l.split_once('|')?;
+            let label = label.trim().trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | ' ' | '*')).trim_end_matches('*').trim();
+            let prompt = prompt.trim();
+            (!label.is_empty() && prompt.len() > 20 && (drawn || mentions_people(prompt).is_none()))
+                .then(|| (label.chars().take(40).collect(), prompt.chars().take(1200).collect()))
+        })
+        .collect()
 }
 
 /// Most times one picture is painted before it's kept as it is.
@@ -592,56 +877,19 @@ const TRIES: u32 = 3;
 /// Does the picture keep to the rules: no writing and no people? Claude Haiku looks (about two
 /// seconds and a thousand tokens a picture). If it can't be asked, the picture counts as clean.
 fn picture_is_clean(app: &AppHandle, path: &Path) -> bool {
-    use std::io::{Read as _, Write as _};
     const ASK: &str = "Look closely at this picture of a 3D game scene, including signs, panels, screens, posters and \
          small details. Answer with exactly one word: TEXT if any letters, words, numbers or letter-like marks appear \
          anywhere; PEOPLE if any person, face, body or human figure appears anywhere (including on posters or screens); \
          otherwise CLEAN.";
-    let Ok(bytes) = std::fs::read(path) else { return true };
-    let Some(profile) = app.state::<Profiles>().current(app) else { return true };
-    let mut cmd = Command::new(crate::kepler::claude_program());
-    if let Some(claude) = profiles::claude_dir(app, &profile) {
-        cmd.env("CLAUDE_CONFIG_DIR", claude);
-    }
-    let Ok(work) = profiles::profile_dir(app, &profile.id).map(|d| d.join("images").join("work")) else { return true };
-    let _ = std::fs::create_dir_all(&work);
-    cmd.args(["-p", "--model", "haiku", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
-    cmd.args(["--system-prompt", "You check pictures. Answer with one word.", "--tools", "", "--strict-mcp-config"]);
-    cmd.args(["--setting-sources", "", "--no-session-persistence"]);
-    cmd.current_dir(work).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    profiles::no_window(&mut cmd);
-    let Ok(mut child) = cmd.spawn() else { return true };
-    let message = json!({
-        "type": "user",
-        "message": { "role": "user", "content": [
-            { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(&bytes) } },
-            { "type": "text", "text": ASK },
-        ] },
-    });
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = writeln!(stdin, "{message}");
-    }
-    // Read the answer on its own thread, so a stuck check can be given up on.
-    let mut stdout = child.stdout.take();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(out) = stdout.as_mut() {
-            let _ = out.read_to_string(&mut text);
+    let Some(picture) = drawing::picture_block(path) else { return true };
+    let began = std::time::Instant::now();
+    let stop = || began.elapsed().as_secs() > 45;
+    match drawing::ask(app, "haiku", "You check pictures. Answer with one word.", vec![picture, json!({ "type": "text", "text": ASK })], &stop) {
+        Ok(v) => {
+            let v = v.to_uppercase();
+            !(v.starts_with("TEXT") || v.starts_with("PEOPLE"))
         }
-        let _ = tx.send(text);
-    });
-    let answer = rx.recv_timeout(std::time::Duration::from_secs(45)).unwrap_or_default();
-    let _ = child.kill();
-    let _ = child.wait();
-    let verdict = answer
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|j| j["type"] == "result")
-        .and_then(|j| j["result"].as_str().map(|t| t.trim().to_uppercase()));
-    match verdict {
-        Some(v) => !(v.starts_with("TEXT") || v.starts_with("PEOPLE")),
-        None => true,
+        Err(_) => true,
     }
 }
 
@@ -657,30 +905,36 @@ fn slug(text: &str) -> String {
     if s.is_empty() { "mockup".into() } else { s.chars().take(40).collect() }
 }
 
-/// The final pick: copy the chosen pictures into the project folder and hand them to the helper.
+/// The final pick: copy the favorite into the project folder and hand it to the helper.
 fn finish(app: &AppHandle, s: &MockupSet) -> Result<(), String> {
     let project = app.state::<crate::projects::Projects>().get(app, &s.project)?;
     let folder = PathBuf::from(project.folder.ok_or("This project has no folder.")?);
     let rel = format!("mockups/{}", slug(&s.subject));
     let dir = folder.join("mockups").join(slug(&s.subject));
+    let shot = s.favorite_shot().ok_or("Pick a favorite first.")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let names = ["direction.png", "detail.png", "final.png"];
-    let mut final_prompt = String::new();
-    for (i, round) in s.rounds.iter().enumerate() {
-        if let Some(shot) = round.pick.and_then(|p| round.shots.get(p)) {
-            let _ = std::fs::copy(&shot.path, dir.join(names[i.min(2)]));
-            final_prompt = shot.prompt.clone();
-        }
-    }
     let final_path = dir.join("final.png");
-    let mockups = app.state::<Mockups>();
-    mockups.update(app, &s.project, &s.id, |set| set.final_path = Some(final_path.to_string_lossy().into_owned()));
+    std::fs::copy(&shot.path, &final_path).map_err(|e| format!("Couldn't save the mockup in the project ({e})."))?;
+    let has_page = s.drawn() && std::fs::copy(page_of(shot), dir.join("final.html")).is_ok();
+    app.state::<Mockups>().update(app, &s.project, &s.id, |set| set.final_path = Some(final_path.to_string_lossy().into_owned()));
+    let page = if has_page {
+        format!(
+            " The page it was drawn from is beside it, {}: read it for the exact colors, sizes, spacing, outlines and fonts. \
+             It's a drawing, so build the real thing properly for the platform, and use real art where the drawing has stand-ins.",
+            dir.join("final.html").display()
+        )
+    } else {
+        String::new()
+    };
     let text = format!(
-        "Design Mockups are done for \"{subject}\". The user's final pick is saved in the project at {rel}/final.png \
-         (their earlier picks are beside it: direction.png and detail.png). It was painted from this description: \
-         \"{final_prompt}\"\n\nOpen {rel}/final.png with Read to see it, and use it as your visual reference for {subject}: \
-         match its shapes, layout, colors, materials, lighting and mood as closely as the platform allows. Go ahead and build it now.",
-        subject = s.subject
+        "Design Mockups are done for \"{subject}\". The user's final pick, \"{label}\", is saved at {path} (in the project as \
+         {rel}/final.png). It was made from this description: \"{prompt}\"{page}\n\nOpen the picture with Read to see it, and use it as \
+         your visual reference for {subject}: match its shapes, layout, colors, materials and mood as closely as the platform \
+         allows. Go ahead and build it now.",
+        subject = s.subject,
+        label = shot.label,
+        path = final_path.display(),
+        prompt = shot.prompt,
     );
     app.state::<crate::helpers::Helpers>().send_from_arcmin(app, &s.project, &s.helper, &text, &format!("You picked the final mockup for {}", s.subject))
 }
@@ -705,5 +959,80 @@ mod tests {
         assert_eq!(mentions_people("crowds of stylized avatars"), Some("crowds".into()));
         assert_eq!(mentions_people("a player's spawn pad"), Some("player".into()));
         assert_eq!(mentions_people("an empty hall with a mantle"), None);
+    }
+
+    fn set(kind: &str) -> MockupSet {
+        let shot = |label: &str| Shot { label: label.into(), prompt: "p".into(), state: "done".into(), path: format!("{label}.png"), tries: 1 };
+        serde_json::from_value(json!({
+            "id": "m1", "project": "j1", "helper": "h1", "helper_name": "Maya", "subject": "Shop", "brief": "", "kind": kind,
+            "shape": "wide", "created": 0, "state": "picking", "rounds": [{ "shots": [shot("a"), shot("b")], "pick": null }],
+        }))
+        .unwrap()
+    }
+
+    fn next(s: &mut MockupSet, a: &str, b: &str) {
+        let mut round = set("screen").rounds.remove(0);
+        round.shots[0].label = a.into();
+        round.shots[1].label = b.into();
+        s.rounds.push(round);
+        s.state = "picking".into();
+    }
+
+    #[test]
+    fn the_favorite_carries_through_three_rounds() {
+        let mut s = set("screen");
+        // Round one has nothing to keep yet.
+        assert!(!s.answer(None));
+        assert!(s.answer(Some(1)));
+        assert_eq!((s.state.as_str(), s.favorite_shot().unwrap().label.as_str()), ("thinking", "b"));
+        next(&mut s, "c", "d");
+        // Keeping the favorite moves on without changing it.
+        assert!(s.answer(None));
+        assert_eq!((s.state.as_str(), s.favorite_shot().unwrap().label.as_str()), ("thinking", "b"));
+        next(&mut s, "e", "f");
+        assert!(s.answer(Some(0)));
+        assert_eq!((s.state.as_str(), s.favorite_shot().unwrap().label.as_str()), ("done", "e"));
+        assert!(!s.open() && !s.answer(Some(1)));
+    }
+
+    #[test]
+    fn failed_pictures_cannot_be_picked() {
+        let mut s = set("scene");
+        s.rounds[0].shots[0].state = "failed".into();
+        assert!(!s.answer(Some(0)) && !s.answer(Some(7)));
+        assert!(s.answer(Some(1)));
+    }
+
+    #[test]
+    fn saying_no_asks_why_first() {
+        let mut s = set("screen");
+        s.answer(Some(0));
+        let text = rejected_text(&s);
+        assert!(text.contains("<choices multi>") && text.contains("Don't start new mockups yet"));
+        assert!(text.contains("The closest so far was \"a\""));
+    }
+
+    #[test]
+    fn calls_need_research_and_two_options() {
+        let option = json!({ "label": "One", "prompt": "a tidy shop window" });
+        let mut call = json!({ "subject": "Shop", "made_in": "website", "options": [option, option] });
+        assert!(check(&call).unwrap_err().contains("Look first"));
+        call["research"] = "x".repeat(200).into();
+        call["options"] = json!([option]);
+        assert!(check(&call).unwrap_err().contains("exactly 2"));
+        call["options"] = json!([option, option]);
+        call["references"] = json!(["not-a-full-path.png"]);
+        if drawing::browser().is_some() {
+            assert!(check(&call).unwrap_err().contains("full paths"));
+        }
+        assert_eq!(kind(&call), "screen");
+    }
+
+    #[test]
+    fn takes_are_read_from_lines() {
+        let reply = "1. Bigger buttons | Make the four buttons a third larger and move them down.\nnonsense\n**Warm** | Short";
+        let takes = read_takes(reply, true);
+        assert_eq!(takes.len(), 1);
+        assert_eq!(takes[0].0, "Bigger buttons");
     }
 }

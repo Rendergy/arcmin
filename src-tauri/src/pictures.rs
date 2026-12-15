@@ -76,7 +76,7 @@ pub fn prepare(app: &AppHandle, pictures: &[String]) -> Result<Prepared, String>
 }
 
 /// PNG and JPG pictures are shrunk to what Claude reads; GIF and WebP pass through as they are.
-fn shrink(bytes: Vec<u8>, kind: &str) -> Result<(Vec<u8>, String), String> {
+pub(crate) fn shrink(bytes: Vec<u8>, kind: &str) -> Result<(Vec<u8>, String), String> {
     match kind {
         "image/png" | "image/jpeg" | "image/jpg" => {}
         "image/gif" | "image/webp" if bytes.len() <= 3_500_000 => return Ok((bytes, kind.to_string())),

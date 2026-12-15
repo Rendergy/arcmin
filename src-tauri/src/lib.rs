@@ -1,6 +1,7 @@
 mod helpers;
 mod images;
 mod kepler;
+mod drawing;
 mod mockups;
 mod painter;
 mod pictures;
@@ -510,8 +511,18 @@ fn mockups_list(app: AppHandle, mockups: State<'_, mockups::Mockups>, project: S
 }
 
 #[tauri::command]
-fn mockup_pick(app: AppHandle, mockups: State<'_, mockups::Mockups>, project: String, set: String, index: usize) -> Result<(), String> {
+fn mockup_pick(app: AppHandle, mockups: State<'_, mockups::Mockups>, project: String, set: String, index: Option<usize>) -> Result<(), String> {
     mockups.pick(&app, &project, &set, index)
+}
+
+#[tauri::command]
+fn mockup_use_favorite(app: AppHandle, mockups: State<'_, mockups::Mockups>, project: String, set: String) -> Result<(), String> {
+    mockups.use_favorite(&app, &project, &set)
+}
+
+#[tauri::command]
+fn mockup_reject(app: AppHandle, mockups: State<'_, mockups::Mockups>, project: String, set: String) -> Result<(), String> {
+    mockups.reject(&app, &project, &set)
 }
 
 #[tauri::command]
@@ -614,6 +625,8 @@ pub fn run() {
             image_polish,
             mockups_list,
             mockup_pick,
+            mockup_use_favorite,
+            mockup_reject,
             mockup_resume,
             mockup_skip,
             window_minimized,

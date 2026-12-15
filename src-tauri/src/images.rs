@@ -330,6 +330,7 @@ impl Images {
             seed,
             out: images.join(format!("{id}.png")),
             preview: Some(images.join("work").join("preview.png")),
+            from: None,
         };
         let app = app.clone();
         std::thread::spawn(move || {
@@ -389,6 +390,8 @@ pub struct Paint {
     pub out: PathBuf,
     /// Where to keep a preview picture that updates each step, if wanted.
     pub preview: Option<PathBuf>,
+    /// A picture to start from instead of a blank one, and how far to move away from it (0 to 1).
+    pub from: Option<(PathBuf, f32)>,
 }
 
 pub type Progress = Arc<dyn Fn(Out) + Send + Sync>;
@@ -455,6 +458,9 @@ pub fn paint(app: &AppHandle, job: &Paint, slot: &Stopper, progress: Progress) -
     cmd.arg("--t5xxl").arg(models.join("t5xxl-Q4_0.gguf"));
     cmd.args(["--cfg-scale", "1.0", "--sampling-method", "euler", "--steps", "4", "--vae-tiling"]);
     cmd.args(["-W", &job.width.to_string(), "-H", &job.height.to_string(), "-s", &job.seed.to_string()]);
+    if let Some((start, strength)) = &job.from {
+        cmd.arg("-i").arg(start).args(["--strength", &strength.to_string()]);
+    }
     if let Some(preview) = &job.preview {
         cmd.args(["--preview", "proj", "--preview-interval", "1", "--preview-path"]).arg(preview);
     }

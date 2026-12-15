@@ -947,11 +947,8 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
 
                 {move || {
                     let helper = selected.get()?;
-                    let list = mockups.with(|l| {
-                        let mine: Vec<_> = l.iter().filter(|s| s.helper == helper).cloned().collect();
-                        let latest = mine.iter().map(|s| s.created).max();
-                        mine.into_iter().filter(|s| s.open() || Some(s.created) == latest).collect::<Vec<_>>()
-                    });
+                    // Only while there's something to pick: settled, skipped or turned-down mockups leave the chat.
+                    let list = mockups.with(|l| l.iter().filter(|s| s.helper == helper && s.open()).cloned().collect::<Vec<_>>());
                     (!list.is_empty()).then(|| view! {
                         <div class="mockup-cards">
                             {list

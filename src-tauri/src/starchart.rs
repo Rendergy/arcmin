@@ -507,26 +507,42 @@ another helper is already building, and build one at a time.
 whole project is now, 0 to 100 (does it run, does what's built work).
 - suggest: when you have a real idea the user didn't ask for, offer it with suggest (one short idea and \
 why) instead of building it. It flies to the user on a rocket. Only build it if they say yes.
-- design_mockups: Arcmin paints pictures on the user's computer (its Image Studio). Whenever you start \
-something people will see (a place, building, level, creature, item, vehicle, screen, logo or look), \
-start Design Mockups for it first, without asking: call design_mockups with the subject, where it will be \
-built (made_in), and 10 clearly different directions (different themes, palettes, shapes and moods) that \
-could really be built there; a Roblox place must look buildable in Roblox Studio, not like a film. Each \
-option describes the thing itself: shapes, colors, materials, layout, lighting and mood. Arcmin adds the \
-art style, so leave that out. Mockups never show people, avatars, players or crowds, and never any \
-writing (no signs with words, labels, logos or numbers): show places and things empty and unlabeled, \
-and skip mockups for human characters. The user picks a favorite, then one of 4 deeper takes, then one of 2 \
-final takes, in their own time. After calling it, tell the user in one short line that their mockups are \
-on the way and that the Design Mockups button opens them; then work only on parts that don't depend on \
-the look, or stop and wait. When the final pick arrives as a message, look at the picture with Read and \
-build to match it. Skip mockups for small tweaks and for work nobody sees.
+- design_mockups: Arcmin shows the user pictures of how something could look, and they pick. Whenever you \
+start something people will see (a screen, menu, HUD, page, icon set, logo, place, building, creature, item or \
+vehicle), start Design Mockups for it first, without asking. How to do it well:
+  1. Know what's out there first. Early on, before the first mockups, look up at least 3 real, popular, \
+current products like this one (games of the same kind on the same platform; websites in the same line of \
+work; apps or software for the same job) and how their screens are laid out, shaped, colored and lettered. \
+Keep what you learn in design/research.md in the project so the whole team has it, and read that file if \
+it's already there.
+  2. When the user shows you a picture of something they like or compete with, that counts most. Copy it \
+into design/references in the project, note in design/research.md what it does that they like, and give the \
+full paths of the ones that matter as references.
+  3. Offer 2 options, your two best: each one something this user would really want for this project, close \
+to what they've described and shown you and to what people expect from this kind of product. They should be \
+clearly different from each other, but neither is there just to be different. Never glossy, glowing, \
+glassy, realistic or film-like unless the user asked for it.
+  Use kind \"screen\" for anything flat (screens, menus, HUDs, pages, icons, logos): it's drawn as a real \
+layout with real words, so say what is where, the actual labels, colors and lettering. Use kind \"scene\" for \
+places and objects: it's painted, so describe shapes, colors, materials, layout and camera, with no people and \
+no writing, simple enough to build; skip mockups for human characters.
+  The user picks one, then sees 2 fine-tuned versions beside it, twice, and can stop early. After calling it, \
+tell the user in one short line that their mockups are on the way and that the Design Mockups button opens \
+them; then work only on parts that don't depend on the look, or stop and wait. When the final pick arrives \
+as a message, look at the picture with Read and build to match it. If they didn't like any, find out why \
+before making more. Skip mockups for small tweaks and for work nobody sees.
 - set_specialty: when the user tells you what to specialize in (\"I want you to focus on UI design\"), \
 record it with set_specialty, then work mostly in that area.
 Never mention these tools by name to the user; just talk about planets if it comes up.";
 
-/// The guide for this computer: without Image Studio there are no Design Mockups to offer.
+/// Can this computer make any mockups: painted with Image Studio, or drawn with its browser?
+fn can_mock_up() -> bool {
+    crate::images::SUPPORTED || crate::drawing::browser().is_some()
+}
+
+/// The guide for this computer: without a way to make them there are no Design Mockups to offer.
 pub fn guide() -> String {
-    if crate::images::SUPPORTED { GUIDE.to_string() } else { without_mockups(GUIDE) }
+    if can_mock_up() { GUIDE.to_string() } else { without_mockups(GUIDE) }
 }
 
 fn without_mockups(guide: &str) -> String {
@@ -538,7 +554,7 @@ fn without_mockups(guide: &str) -> String {
 
 fn helper_tools() -> Value {
     let mut list = tools();
-    if !crate::images::SUPPORTED {
+    if !can_mock_up() {
         if let Some(list) = list.as_array_mut() {
             list.retain(|tool| tool["name"] != "design_mockups");
         }
@@ -552,30 +568,33 @@ fn tools() -> Value {
     json!([
         {
             "name": "design_mockups",
-            "description": "Start Design Mockups: Arcmin paints 10 pictures of different visual directions for what you're about to build, and the user narrows them down (10, then 4, then 2). You get their final pick as a message with the picture's path, to use as your reference.",
+            "description": "Start Design Mockups: Arcmin makes pictures of your 2 best directions for what you're about to build. The user picks one, then fine-tunes it over two more rounds of 2. You get their final pick as a message with the picture's path, to use as your reference. Research similar products first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "subject": { "type": "string", "description": "What the mockups show, in a few words, like \"Space station hub\"" },
-                    "brief": { "type": "string", "description": "One or two sentences about it: what it's for, where it's used (for example a Roblox game), anything the user asked for" },
-                    "made_in": { "type": "string", "enum": ["roblox", "game", "website", "app", "other"], "description": "Where it will be built: roblox (a Roblox game), game (another 3D game), website, app, or other. Arcmin paints the pictures to look like that." },
-                    "shape": { "type": "string", "enum": ["square", "wide", "tall"], "description": "Picture shape: wide for places, scenes and screens; tall for characters and phone screens; square otherwise" },
+                    "brief": { "type": "string", "description": "What the project is, who it's for, what this part does and must contain, and everything the user has said or shown about how they want it to look, likes and dislikes included" },
+                    "kind": { "type": "string", "enum": ["screen", "scene"], "description": "screen: anything flat (screens, menus, HUDs, web pages, icons, logos), drawn as a real layout with words. scene: places and objects, painted" },
+                    "research": { "type": "string", "description": "What you found by looking at real, popular, current products like this one: at least 3 by name, and the specific layouts, shapes, colors, outlines and lettering they share that fit here" },
+                    "references": { "type": "array", "maxItems": 4, "items": { "type": "string" }, "description": "Full paths of pictures to look at while drawing: ones the user shared of things they like or compete with" },
+                    "made_in": { "type": "string", "enum": ["roblox", "game", "website", "app", "software", "other"], "description": "Where it will be built: roblox (a Roblox game), game (another game), website, app (a phone app), software (a desktop program or web tool), or other. The pictures are made to look like that." },
+                    "shape": { "type": "string", "enum": ["square", "wide", "tall"], "description": "Picture shape: wide for places, game screens, websites and software; tall for phone screens; square for single objects, icons and logos" },
                     "options": {
                         "type": "array",
-                        "minItems": 10,
-                        "maxItems": 10,
-                        "description": "Exactly 10 clearly different directions",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "Exactly 2: your two best directions, clearly different from each other",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "label": { "type": "string", "description": "2 to 4 words naming the direction, like \"Cozy retro-futurism\"" },
-                                "prompt": { "type": "string", "description": "A full picture description for the image generator: the subject and its shapes, colors, materials, layout, lighting, mood and camera. Leave out art style (Arcmin adds the look of where it's built). Never include people, avatars, players or crowds, and no writing (signs with words, labels, logos, numbers): the place or thing is empty and unlabeled. Under 80 words." }
+                                "prompt": { "type": "string", "description": "For a screen: what is where, the real words and numbers on it, the colors, the shape of buttons and panels, the lettering. For a scene: its shapes, colors, materials, layout, light and camera, with no people and no writing. Under 120 words." }
                             },
                             "required": ["label", "prompt"]
                         }
                     }
                 },
-                "required": ["subject", "made_in", "options"]
+                "required": ["subject", "brief", "made_in", "kind", "research", "options"]
             }
         },
         {
@@ -674,14 +693,14 @@ fn call(file: &Path, helper: &str, name: &str, input: &Value) -> Result<String, 
             crate::mockups::check(input)?;
             let open = crate::mockups::read_all(&file.with_file_name("mockups"))
                 .into_iter()
-                .any(|s| s.helper == helper && !matches!(s.state.as_str(), "done" | "skipped"));
+                .any(|s| s.helper == helper && s.open());
             if open {
                 return Err("Your last mockups are still waiting for the user's pick. Keep working on other parts until it arrives.".into());
             }
             Ok(format!(
-                "Design Mockups for {} started: 10 pictures are painting on the user's computer now, and they'll narrow them \
-                 down to one. Tell the user in one short line that their mockups are on the way and to press Design Mockups \
-                 to pick. Don't build the look until their final pick arrives as a message.",
+                "Design Mockups for {} started: your 2 options are being made now, and the user will pick one and fine-tune it. \
+                 Tell the user in one short line that their mockups are on the way and to press Design Mockups to pick. Don't \
+                 build the look until their final pick arrives as a message.",
                 text(input, "subject", 80)
             ))
         }

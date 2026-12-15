@@ -98,7 +98,7 @@ pub fn paint(app: &AppHandle, dir: &Path, job: &Paint, slot: &Stopper, progress:
         .http_status_as_error(false)
         .build()
         .into();
-    let body = json!({
+    let mut body = json!({
         "prompt": job.prompt,
         "width": job.width,
         "height": job.height,
@@ -106,13 +106,20 @@ pub fn paint(app: &AppHandle, dir: &Path, job: &Paint, slot: &Stopper, progress:
         "steps": 4,
         "cfg_scale": 1.0,
         "sampler_name": "euler",
-    })
-    .to_string();
+    });
+    let mut path = "txt2img";
+    if let Some((start, strength)) = &job.from {
+        let picture = std::fs::read(start).map_err(|e| Fail::Engine(e.to_string()))?;
+        body["init_images"] = json!([base64::engine::general_purpose::STANDARD.encode(picture)]);
+        body["denoising_strength"] = json!(strength);
+        path = "img2img";
+    }
+    let body = body.to_string();
 
     // The picture is asked for on its own thread; this one watches its progress.
     let (tx, rx) = mpsc::channel();
     {
-        let (agent, url, key) = (agent.clone(), format!("{base}/sdapi/v1/txt2img"), key.clone());
+        let (agent, url, key) = (agent.clone(), format!("{base}/sdapi/v1/{path}"), key.clone());
         std::thread::spawn(move || {
             let result = agent
                 .post(&url)
