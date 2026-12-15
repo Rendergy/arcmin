@@ -74,6 +74,8 @@ struct Inner {
     creating: std::collections::HashMap<String, Value>,
     /// The conversation so far, so a restarted Kepler remembers it.
     session: Option<String>,
+    /// The notes (by tag) this conversation has been given.
+    notes_seen: Option<String>,
     /// Questions waiting for the user: request id -> (the tool's input, its "always allow" rules).
     pending: std::collections::HashMap<String, (Value, Value)>,
 }
@@ -122,6 +124,13 @@ impl Kepler {
         if !alive {
             start(app, &mut inner)?;
         }
+        // A picked-up conversation hears about changed notes with this message.
+        let settings = crate::settings::get(app);
+        let mut content = content;
+        if let Some(update) = settings.notes_update(inner.notes_seen.as_deref().unwrap_or("")) {
+            content = with_note(content, &update);
+        }
+        inner.notes_seen = Some(settings.notes_tag());
         let line = json!({ "type": "user", "message": { "role": "user", "content": content } });
         let stdin = inner.stdin.as_mut().ok_or("Kepler isn't running")?;
         writeln!(stdin, "{line}")
@@ -144,6 +153,7 @@ impl Kepler {
         self.stop();
         if let Ok(mut inner) = self.inner.lock() {
             inner.session = None;
+            inner.pending.clear();
         }
     }
 
@@ -214,6 +224,18 @@ pub fn start_problem(e: std::io::Error) -> String {
     )
 }
 
+/// Put a note from Arcmin after the user's words (or as the last text block, with pictures).
+pub fn with_note(content: Value, note: &str) -> Value {
+    match content {
+        Value::String(text) => Value::String(format!("{text}\n\n{note}")),
+        Value::Array(mut blocks) => {
+            blocks.push(json!({ "type": "text", "text": note }));
+            Value::Array(blocks)
+        }
+        other => other,
+    }
+}
+
 fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     let profile = app.state::<Profiles>().current(app).ok_or("Please sign in first.")?;
     let dir = profiles::profile_dir(app, &profile.id)?.join("kepler");
@@ -237,7 +259,13 @@ fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     // Kepler can do any task outside a project, from the user's home folder. Reading and looking
     // things up need no OK; anything that changes something asks the user in Arcmin first.
     cmd.args(["--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
-    cmd.args(["--append-system-prompt", PERSONA, "--chrome"]);
+    let settings = crate::settings::get(app);
+    let notes = settings.notes_prompt();
+    // A new conversation gets the notes in its instructions; a picked-up one hears about changes.
+    if inner.session.is_none() {
+        inner.notes_seen = Some(settings.notes_tag());
+    }
+    cmd.args(["--append-system-prompt", &format!("{PERSONA}{notes}"), "--chrome"]);
     cmd.args(["--disallowedTools", "AskUserQuestion"]);
     cmd.args(["--allowedTools", "mcp__arcmin", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "--mcp-config"]);
     cmd.arg(&config_file);

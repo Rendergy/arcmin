@@ -46,6 +46,9 @@ pub struct Helper {
     /// What the user hired them for, like "UI design".
     #[serde(default)]
     pub specialty: Option<String>,
+    /// The notes (by tag) they've been given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_seen: Option<String>,
     /// Their own copy of the project (a git worktree), when they have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,
@@ -374,6 +377,7 @@ impl Helpers {
             session: None,
             specialty: specialty.map(|s| s.trim().chars().take(60).collect::<String>()).filter(|s| !s.is_empty()),
             copy: None,
+            notes_seen: None,
         };
         list.push(helper.clone());
         save(app, project, &list)?;
@@ -480,10 +484,13 @@ impl Helpers {
             self.start(app, project, helper)?;
         }
         self.append(app, project, helper, Entry { who: "you".into(), text: text.to_string(), detail: None, request: None, pictures: pictures.paths.clone() });
-        let sent = match self.catch_up(helper, true) {
+        let mut sent = match self.catch_up(helper, true) {
             Some(clash) => format!("{text}\n\n({clash})"),
             None => text.to_string(),
         };
+        if let Some(update) = self.notes_update(app, project, helper) {
+            sent = format!("{sent}\n\n{update}");
+        }
         self.write(helper, &json!({ "type": "user", "message": { "role": "user", "content": pictures.content(&sent) } }))?;
         if let Ok(mut runs) = self.runs.lock() {
             if let Some(run) = runs.get_mut(helper) {
@@ -508,10 +515,13 @@ impl Helpers {
             self.start(app, project, helper)?;
         }
         self.append(app, project, helper, Entry { who: "note".into(), text: note.to_string(), detail: None, request: None, pictures: Vec::new() });
-        let text = match self.catch_up(helper, false) {
+        let mut text = match self.catch_up(helper, false) {
             Some(clash) => format!("{text}\n\n({clash})"),
             None => text.to_string(),
         };
+        if let Some(update) = self.notes_update(app, project, helper) {
+            text = format!("{text}\n\n{update}");
+        }
         self.write(helper, &json!({ "type": "user", "message": { "role": "user", "content": text } }))?;
         if let Ok(mut runs) = self.runs.lock() {
             if let Some(run) = runs.get_mut(helper) {
@@ -549,6 +559,16 @@ impl Helpers {
                 save(app, project_id, &list)?;
             }
         }
+        // A new conversation gets the notes in its instructions.
+        if helper.session.is_none() {
+            let tag = crate::settings::get(app).notes_tag();
+            let _g = self.files.lock().map_err(|_| "busy")?;
+            let mut list = load(app, project_id)?;
+            if let Some(h) = list.iter_mut().find(|h| h.id == helper_id) {
+                h.notes_seen = Some(tag);
+            }
+            save(app, project_id, &list)?;
+        }
         let copy = match &helper.copy {
             Some(copy) => {
                 let _c = self.copies.lock();
@@ -578,7 +598,7 @@ impl Helpers {
         cmd.arg(starchart::mcp_config(app, project_id, helper_id)?);
         crate::settings::get(app).claude_args(&mut cmd, false);
         cmd.arg("--append-system-prompt");
-        cmd.arg(persona(&helper.name, &project, helper.specialty.as_deref(), copy.is_some()));
+        cmd.arg(format!("{}{}", persona(&helper.name, &project, helper.specialty.as_deref(), copy.is_some()), crate::settings::get(app).notes_prompt()));
         if let Some(session) = &helper.session {
             cmd.args(["--resume", session]);
         }
@@ -772,6 +792,21 @@ one sentence what you fixed."
             }
             _ => {}
         }
+    }
+
+    /// The user's changed notes, when this helper hasn't been given them yet (and mark them given).
+    fn notes_update(&self, app: &AppHandle, project: &str, helper: &str) -> Option<String> {
+        let settings = crate::settings::get(app);
+        let tag = settings.notes_tag();
+        let _g = self.files.lock().ok()?;
+        let mut list = load(app, project).ok()?;
+        let h = list.iter_mut().find(|h| h.id == helper)?;
+        let update = settings.notes_update(h.notes_seen.as_deref().unwrap_or(""));
+        if update.is_some() {
+            h.notes_seen = Some(tag);
+            let _ = save(app, project, &list);
+        }
+        update
     }
 
     /// Before a turn: bring teammates' work into the helper's copy. Returns a note for the helper when

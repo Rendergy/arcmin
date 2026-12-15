@@ -3952,3 +3952,37 @@ button.gallery-item:hover {
 .sent-pictures:only-child {
   margin-bottom: 0;
 }
+
+.settings-notes {
+  width: 100%;
+  resize: vertical;
+  min-height: 92px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.settings-notes:focus {
+  outline: none;
+  border-color: rgba(45, 226, 192, 0.6);
+  box-shadow: 0 0 0 4px rgba(45, 226, 192, 0.1);
+}
+
+.extra-folder {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.extra-folder .setting-path {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

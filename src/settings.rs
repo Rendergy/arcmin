@@ -23,6 +23,14 @@ pub struct Settings {
     pub compact_at: String,
     #[serde(default)]
     pub projects_folder_shown: String,
+    #[serde(default)]
+    pub output_style: String,
+    #[serde(default)]
+    pub fast: bool,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub extra_folders: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -74,6 +82,17 @@ const COMPACT: [(&str, &str, &str); 5] = [
     ("600k", "600k", "Keeps more of the chat word for word before condensing"),
     ("800k", "800k", "Condenses rarely. Long chats use more of your limits"),
     ("auto", "Claude's pick", "Whatever Claude Code would do on its own"),
+];
+
+const STYLES: [(&str, &str, &str); 3] = [
+    ("default", "Just the work", "Short updates about what they did"),
+    ("Explanatory", "Explain as they go", "They add short notes on why they built things the way they did"),
+    ("Learning", "Teach me", "They explain as they go and leave small parts for you to try yourself"),
+];
+
+const SPEED: [(&str, &str, &str); 2] = [
+    ("off", "Normal", "The usual speed"),
+    ("on", "Fast", "Quicker answers when the brain is Opus, but it uses your Claude limits faster"),
 ];
 
 const ON_OFF: [(&str, &str, &str); 2] = [("on", "On", ""), ("off", "Off", "")];
@@ -174,6 +193,28 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
         });
     };
 
+    let add_folder = move || {
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, Option<Settings>>("settings_add_folder", &()).await {
+                Ok(Some(s)) => {
+                    settings.set(Some(s));
+                    saved.update(|n| *n += 1);
+                }
+                Ok(None) => {}
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+    let kepler_fresh = RwSignal::new(false);
+    let start_kepler_fresh = move || {
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, ()>("kepler_reset", &()).await {
+                Ok(()) => kepler_fresh.set(true),
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+
     let claude_line = match profile.claude.as_str() {
         "own" => "Uses its own Claude sign-in",
         _ => "Uses the Claude account signed in on this computer",
@@ -202,6 +243,7 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                             value=field(|s| s.compact_at.clone())
                             on_pick=pick(|s, v| s.compact_at = v)
                         />
+                        <Choice label="How they talk" options=&STYLES value=field(|s| s.output_style.clone()) on_pick=pick(|s, v| s.output_style = v) />
                         <Choice label="New projects start with" options=&TRUST value=field(|s| s.default_trust.clone()) on_pick=pick(|s, v| s.default_trust = v) />
                         <Choice
                             label="Idea rockets in new projects"
@@ -233,6 +275,69 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                                         }
                                     })
                                     .collect_view()}
+                            </div>
+                        </div>
+                        <div class="setting">
+                            <p class="setting-label">"Fresh start"</p>
+                            <p class="setting-hint">"Kepler forgets your chat so far. Your projects stay as they are."</p>
+                            <div class="setting-options">
+                                <button class="setting-option" on:click=move |_| start_kepler_fresh()>"Start a fresh conversation"</button>
+                            </div>
+                            <Show when=move || kepler_fresh.get()>
+                                <p class="setting-hint">"Done. Kepler starts fresh with your next message."</p>
+                            </Show>
+                        </div>
+                    </div>
+                    <div class="settings-card glass">
+                        <h2>"Kepler and helpers"</h2>
+                        <p class="settings-sub">"These apply to every chat."</p>
+                        <Choice
+                            label="Speed"
+                            options=&SPEED
+                            value=Signal::derive(move || settings.with(|s| s.as_ref().map(|s| yes_no(s.fast)).unwrap_or_default()))
+                            on_pick=pick(|s, v| s.fast = v == "on")
+                        />
+                        <div class="setting">
+                            <label class="setting-label" for="settings-notes">"Notes they always read"</label>
+                            <p class="setting-hint">"Things they should always know, like your style or the tools you like."</p>
+                            <textarea
+                                id="settings-notes"
+                                class="settings-notes"
+                                rows="4"
+                                maxlength="4000"
+                                placeholder="For example: I make Roblox games. Keep the art chunky and colorful."
+                                prop:value=move || settings.with(|s| s.as_ref().map(|s| s.notes.clone()).unwrap_or_default())
+                                on:change:target=move |ev| {
+                                    let text = ev.target().value();
+                                    save(Box::new(move |s| s.notes = text));
+                                }
+                            ></textarea>
+                        </div>
+                        <div class="setting">
+                            <p class="setting-label">"Folders they can also use"</p>
+                            <p class="setting-hint">"Besides each project's own folder, like a folder of shared art or code."</p>
+                            {move || settings.with(|s| s.as_ref().map(|s| s.extra_folders.clone()).unwrap_or_default())
+                                .into_iter()
+                                .map(|folder| {
+                                    let gone = folder.clone();
+                                    view! {
+                                        <div class="extra-folder">
+                                            <span class="setting-path">{folder}</span>
+                                            <button
+                                                class="link-button"
+                                                on:click=move |_| {
+                                                    let gone = gone.clone();
+                                                    save(Box::new(move |s| s.extra_folders.retain(|f| *f != gone)));
+                                                }
+                                            >
+                                                "Remove"
+                                            </button>
+                                        </div>
+                                    }
+                                })
+                                .collect_view()}
+                            <div class="setting-options">
+                                <button class="setting-option" on:click=move |_| add_folder()>"Add a folder…"</button>
                             </div>
                         </div>
                     </div>

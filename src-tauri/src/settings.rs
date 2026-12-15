@@ -35,6 +35,14 @@ pub struct Settings {
     /// How long a chat gets before Claude condenses its history: "200k", "400k", "600k",
     /// "800k" tokens, or "auto" for Claude Code's own choice.
     pub compact_at: String,
+    /// How helpers talk while they work: Claude Code's output style ("default", "Explanatory" or "Learning").
+    pub output_style: String,
+    /// Fast mode: quicker answers on Opus, using the user's limits faster.
+    pub fast: bool,
+    /// Notes Kepler and every helper read, like Claude's memory file.
+    pub notes: String,
+    /// More folders Kepler and helpers may use, besides each project's own.
+    pub extra_folders: Vec<String>,
 }
 
 impl Default for Settings {
@@ -50,12 +58,17 @@ impl Default for Settings {
             motion: "full".into(),
             projects_folder: None,
             compact_at: "400k".into(),
+            output_style: "default".into(),
+            fast: false,
+            notes: String::new(),
+            extra_folders: Vec::new(),
         }
     }
 }
 
 const MODELS: [&str; 5] = ["default", "opus", "sonnet", "haiku", "fable"];
 const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
+const STYLES: [&str; 3] = ["default", "Explanatory", "Learning"];
 const COMPACT: [(&str, &str); 5] = [("200k", "200000"), ("400k", "400000"), ("600k", "600000"), ("800k", "800000"), ("auto", "")];
 
 impl Settings {
@@ -77,7 +90,53 @@ impl Settings {
             self.motion = "full".into();
         }
         self.projects_folder = self.projects_folder.filter(|f| !f.trim().is_empty());
+        if !STYLES.contains(&self.output_style.as_str()) {
+            self.output_style = "default".into();
+        }
+        self.notes = self.notes.trim().chars().take(4000).collect();
+        let mut folders: Vec<String> = Vec::new();
+        for f in self.extra_folders.iter().map(|f| f.trim()).filter(|f| !f.is_empty()) {
+            if !folders.iter().any(|g| g.eq_ignore_ascii_case(f)) && folders.len() < 20 {
+                folders.push(f.to_string());
+            }
+        }
+        self.extra_folders = folders;
         self
+    }
+
+    /// A short tag that changes whenever the notes do (empty for no notes).
+    pub fn notes_tag(&self) -> String {
+        use sha2::{Digest, Sha256};
+        if self.notes.is_empty() {
+            return String::new();
+        }
+        Sha256::digest(self.notes.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// For a conversation that started before the notes changed: the new notes, to send with the next
+    /// message. (A picked-up conversation keeps going on what it was told before.)
+    pub fn notes_update(&self, seen: &str) -> Option<String> {
+        if self.notes_tag() == seen {
+            return None;
+        }
+        Some(if self.notes.is_empty() {
+            "(Arcmin: the user cleared their notes in Settings, so the earlier notes no longer apply.)".to_string()
+        } else {
+            format!("(Arcmin: the user changed their notes in Settings. From now on, follow these:\n{})", self.notes)
+        })
+    }
+
+    /// The user's notes, ready to add to Kepler's or a helper's instructions.
+    pub fn notes_prompt(&self) -> String {
+        if self.notes.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\nThe user's notes (they keep these in Arcmin's Settings, and \"my notes\" means these). Follow them in everything \
+                 you do:\n{}",
+                self.notes
+            )
+        }
     }
 
     /// Claude Code options for a helper (`kepler` false) or for Kepler.
@@ -91,6 +150,20 @@ impl Settings {
         }
         if !self.own_connectors {
             cmd.arg("--strict-mcp-config");
+        }
+        // Output style and fast mode are Claude Code settings: they go in as one small settings blob.
+        let mut extra = serde_json::Map::new();
+        if !kepler && self.output_style != "default" {
+            extra.insert("outputStyle".into(), self.output_style.clone().into());
+        }
+        if self.fast {
+            extra.insert("fastMode".into(), true.into());
+        }
+        if !extra.is_empty() {
+            cmd.args(["--settings", &serde_json::Value::Object(extra).to_string()]);
+        }
+        for folder in self.extra_folders.iter().filter(|f| std::path::Path::new(f).is_dir()) {
+            cmd.args(["--add-dir", folder]);
         }
         // Condense the chat's history once it reaches this many tokens.
         if let Some((_, tokens)) = COMPACT.iter().find(|(k, _)| *k == self.compact_at).filter(|(_, t)| !t.is_empty()) {

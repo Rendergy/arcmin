@@ -40,6 +40,12 @@ fn kepler_answer(app: AppHandle, kepler: State<'_, Kepler>, request: String, all
     kepler.answer(&app, &request, allow, always)
 }
 
+/// Kepler forgets the conversation so far (Claude Code's /clear).
+#[tauri::command]
+fn kepler_reset(kepler: State<'_, Kepler>) {
+    kepler.reset();
+}
+
 #[tauri::command]
 fn kepler_stop(kepler: State<'_, Kepler>) {
     kepler.stop();
@@ -321,6 +327,23 @@ async fn settings_pick_projects_folder(app: AppHandle) -> Result<Option<Settings
     .map_err(|e| e.to_string())?
 }
 
+/// Pick another folder Kepler and helpers may use.
+#[tauri::command]
+async fn settings_add_folder(app: AppHandle) -> Result<Option<SettingsView>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let Some(chosen) = app.dialog().file().set_title("Which folder can Kepler and helpers also use?").blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let folder = chosen.into_path().map_err(|_| "Couldn't open that folder.".to_string())?;
+        let mut s = settings::get(&app);
+        s.extra_folders.push(folder.to_string_lossy().into_owned());
+        settings::set(&app, s).map(|s| Some(settings_view(&app, s)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ---------- Image Studio ----------
 
 #[tauri::command]
@@ -446,6 +469,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             kepler_send,
             kepler_answer,
+            kepler_reset,
+            settings_add_folder,
             kepler_stop,
             usage_now,
             auth_state,
