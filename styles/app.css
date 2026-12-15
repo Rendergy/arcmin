@@ -712,7 +712,8 @@ button {
 }
 
 .usage {
-  flex: 1;
+  /* Sized by its words first, so the spare room is shared and every track is the same length. */
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -725,7 +726,8 @@ button {
 }
 
 .usage-track {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 40px;
   height: 9px;
   border-radius: 99px;
   background: rgba(255, 255, 255, 0.08);
@@ -748,6 +750,30 @@ button {
   box-shadow: 0 0 12px rgba(139, 92, 246, 0.6);
 }
 
+.model .usage-label {
+  width: auto;
+  white-space: nowrap;
+}
+
+.model .usage-fill {
+  background: linear-gradient(90deg, #f59e0b, #fde047);
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.5);
+}
+
+/* Numbers that Arcmin couldn't refresh: dimmed, with a note saying how old they are. */
+.usage-bar.old .usage {
+  opacity: 0.5;
+}
+
+.usage-old {
+  padding: 4px 11px;
+  border-radius: 99px;
+  background: rgba(251, 191, 36, 0.14);
+  color: #fcd34d;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
 .usage-percent {
   width: 44px;
   text-align: right;
@@ -759,6 +785,18 @@ button {
   width: 118px;
   color: var(--ink-faint);
   font-size: 13px;
+}
+
+/* A model's weekly limit resets with the weekly one; its time is in the hover text. */
+.model .usage-resets {
+  display: none;
+}
+
+/* In a small window the "Updated … ago" note takes the reset times' room. */
+@media (max-width: 1300px) {
+  .usage-bar.old .usage-resets {
+    display: none;
+  }
 }
 
 .usage-divider {
@@ -1246,6 +1284,79 @@ button {
   border: 2.5px solid rgba(255, 255, 255, 0.15);
   border-top-color: var(--teal);
   animation: orbit 1s linear infinite;
+}
+
+.claude-missing {
+  width: 100%;
+}
+
+.need-parts {
+  width: 100%;
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.methods + .need-parts {
+  margin: 4px 0 0;
+}
+
+.need-part {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  border-radius: 18px;
+  text-align: left;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.need-part .choice-text {
+  flex: 1;
+}
+
+.need-dot {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.need-part.working .need-dot {
+  background: none;
+  border: 2.5px solid rgba(255, 255, 255, 0.15);
+  border-top-color: var(--teal);
+  animation: orbit 1s linear infinite;
+}
+
+.need-part.done .need-dot {
+  background: var(--teal);
+}
+
+.need-part.failed .need-dot {
+  background: #ff6e8c;
+}
+
+.need-state {
+  flex: none;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.need-part.done .need-state {
+  color: var(--teal);
+}
+
+.claude-missing .need-note,
+.need-parts ~ .need-note {
+  font-size: 15px;
+  text-align: center;
+}
+
+.claude-missing .need-own {
+  margin-top: 12px;
 }
 
 .claude-missing p {
@@ -4070,4 +4181,140 @@ button.gallery-item:hover {
 
 .kepler-head .trust ~ .ghost-button {
   margin-left: 0;
+}
+
+/* ---------- Kepler's past chats, in a small window beside the chat ---------- */
+
+.mission {
+  width: min(1240px, 100%);
+  gap: 18px;
+}
+
+.mission .kepler-card {
+  min-width: 0;
+}
+
+.history-panel {
+  flex: none;
+  width: 280px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 28px;
+  transition: width 0.5s var(--ease);
+  animation: rise 1.1s var(--ease) 0.2s both;
+}
+
+/* Wider while an old chat is open, so it's comfortable to read. */
+.history-panel.reading {
+  width: min(420px, 40%);
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 18px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.history-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-list,
+.history-chat {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.history-chat {
+  gap: 12px;
+}
+
+.history-chat .bubble,
+.history-chat .tool-chip {
+  animation: none;
+  max-width: 100%;
+}
+
+.history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink);
+  transition: all 0.3s var(--ease);
+}
+
+.history-item:hover {
+  border-color: rgba(45, 226, 192, 0.5);
+  background: rgba(45, 226, 192, 0.07);
+  transform: translateY(-1px);
+}
+
+.history-when {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+
+.history-now {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: #06121a;
+  font-weight: 600;
+  background: linear-gradient(135deg, var(--teal), var(--green));
+}
+
+.history-name {
+  font-size: 14px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.history-count {
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.history-empty,
+.history-foot {
+  margin: 0;
+  padding: 8px 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-faint);
+}
+
+.history-foot {
+  margin-top: auto;
+  text-align: center;
+}
+
+.setting-warning {
+  margin-top: -6px;
+  color: #ffd27a;
 }

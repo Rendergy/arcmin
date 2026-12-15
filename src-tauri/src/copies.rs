@@ -43,10 +43,28 @@ fn save_all(dir: &Path, message: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Is git installed?
+/// Is git installed? Only a yes is remembered, because Arcmin can install git while it runs.
 pub fn available() -> bool {
-    static HAVE: OnceLock<bool> = OnceLock::new();
-    *HAVE.get_or_init(|| Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success()))
+    static HAVE: OnceLock<()> = OnceLock::new();
+    if HAVE.get().is_some() {
+        return true;
+    }
+    // A Mac without git has a stand-in that opens an install window whenever it runs, so ask
+    // whether the real one is there first.
+    if cfg!(target_os = "macos") {
+        let brewed = ["/opt/homebrew/bin/git", "/usr/local/bin/git"].iter().any(|p| Path::new(p).exists());
+        if !brewed && !Command::new("/usr/bin/xcode-select").arg("-p").output().is_ok_and(|o| o.status.success()) {
+            return false;
+        }
+    }
+    let mut cmd = Command::new("git");
+    cmd.arg("--version");
+    profiles::no_window(&mut cmd);
+    let found = cmd.output().is_ok_and(|o| o.status.success());
+    if found {
+        let _ = HAVE.set(());
+    }
+    found
 }
 
 /// Folders a size check skips: rebuilt by tools, or never meant for git.

@@ -262,7 +262,7 @@ fn file_name(input: &Value, key: &str) -> Option<String> {
 }
 
 /// What a helper is doing with a tool, in plain words, plus the exact detail (a command, a path).
-fn describe(name: &str, input: &Value) -> (String, Option<String>) {
+pub(crate) fn describe(name: &str, input: &Value) -> (String, Option<String>) {
     let path = input["file_path"].as_str().or(input["notebook_path"].as_str()).map(str::to_string);
     match name {
         "Read" => (format!("Reading {}", file_name(input, "file_path").unwrap_or("a file".into())), path),
@@ -302,7 +302,7 @@ fn describe(name: &str, input: &Value) -> (String, Option<String>) {
 }
 
 /// What the helper is doing, in a few words, for beside the working dots.
-fn doing(name: &str, input: &Value) -> String {
+pub(crate) fn doing(name: &str, input: &Value) -> String {
     let file = |key| file_name(input, key).unwrap_or("a file".into());
     match name {
         "Read" => format!("Reading {}", file("file_path")),

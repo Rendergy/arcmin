@@ -8,6 +8,7 @@ mod copies;
 mod profiles;
 mod projects;
 mod settings;
+mod setup;
 mod starchart;
 
 use helpers::{Chat, Helper, HelperView, Helpers};
@@ -17,7 +18,7 @@ use kepler::{Kepler, Usage};
 use profiles::{AuthState, ClaudeLink, ClaudeStatus, Profile, Profiles};
 use projects::{Kind, OpenWindow, Project, Projects, Stage, Trust};
 use starchart::{StarChart, SystemView};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 // ---------- Kepler ----------
@@ -61,6 +62,18 @@ fn kepler_trust(app: AppHandle, kepler: State<'_, Kepler>, trust: Trust) -> Resu
 #[tauri::command]
 fn kepler_chat(app: AppHandle) -> Vec<kepler::Entry> {
     kepler::chat(&app)
+}
+
+/// Kepler's past chats, one for each time Arcmin was opened, newest first.
+#[tauri::command]
+fn kepler_history(app: AppHandle) -> Vec<kepler::PastChat> {
+    kepler::history(&app)
+}
+
+/// Everything said in one past chat.
+#[tauri::command]
+fn kepler_history_chat(app: AppHandle, id: String) -> Result<Vec<kepler::Entry>, String> {
+    kepler::history_chat(&app, &id)
 }
 
 #[tauri::command]
@@ -136,6 +149,18 @@ fn claude_use_shared(app: AppHandle, profiles: State<'_, Profiles>, kepler: Stat
 fn claude_sign_in(app: AppHandle, kepler: State<'_, Kepler>) -> Result<(), String> {
     kepler.reset();
     profiles::claude_sign_in(&app)
+}
+
+/// Are the programs Arcmin needs on this computer?
+#[tauri::command]
+async fn setup_look(app: AppHandle) -> Result<setup::SetupState, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<setup::Setup>().look()).await.map_err(|e| e.to_string())
+}
+
+/// Install what's missing. The "setup" event reports how it goes.
+#[tauri::command]
+async fn setup_start(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || setup::start(&app)).await.map_err(|e| e.to_string())
 }
 
 // ---------- Projects ----------
@@ -332,6 +357,9 @@ fn settings_get(app: AppHandle) -> SettingsView {
 fn settings_set(app: AppHandle, kepler: State<'_, Kepler>, helpers: State<'_, Helpers>, settings: Settings) -> Result<SettingsView, String> {
     let before = settings::get(&app);
     let saved = settings::set(&app, settings)?;
+    if saved.chat_history < before.chat_history {
+        kepler::prune_history(&app);
+    }
     if (before.kepler_model, before.kepler_effort, before.own_connectors, before.compact_at.clone()) != (saved.kepler_model.clone(), saved.kepler_effort.clone(), saved.own_connectors, saved.compact_at.clone()) {
         kepler.stop();
     }
@@ -486,11 +514,13 @@ fn open_link(app: AppHandle, url: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    setup::widen_path();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Kepler::default())
         .manage(Profiles::default())
+        .manage(setup::Setup::default())
         .manage(Projects::default())
         .manage(Helpers::default())
         .manage(StarChart::default())
@@ -501,6 +531,8 @@ pub fn run() {
             kepler_answer,
             kepler_reset,
             kepler_chat,
+            kepler_history,
+            kepler_history_chat,
             kepler_trust,
             helper_job,
             settings_add_folder,
@@ -514,6 +546,8 @@ pub fn run() {
             claude_status,
             claude_use_shared,
             claude_sign_in,
+            setup_look,
+            setup_start,
             projects_list,
             project_create,
             project_rename,
@@ -564,6 +598,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            kepler::mark_run();
             kepler::watch_usage(app.handle().clone());
             Ok(())
         })

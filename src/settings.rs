@@ -33,6 +33,8 @@ pub struct Settings {
     pub notes: String,
     #[serde(default)]
     pub extra_folders: Vec<String>,
+    #[serde(default)]
+    pub chat_history: u32,
 }
 
 #[derive(Serialize)]
@@ -95,6 +97,15 @@ const STYLES: [(&str, &str, &str); 3] = [
 const SPEED: [(&str, &str, &str); 2] = [
     ("off", "Normal", "The usual speed"),
     ("on", "Fast", "Quicker answers when the brain is Opus, but it uses your Claude limits faster"),
+];
+
+const HISTORY: [(&str, &str, &str); 6] = [
+    ("0", "None", "Past chats aren't kept. Picking this deletes the ones saved so far"),
+    ("5", "5", "Keeps your last 5 chats with Kepler"),
+    ("10", "10", "Keeps your last 10 chats with Kepler"),
+    ("25", "25", "Keeps your last 25 chats with Kepler"),
+    ("50", "50", "Keeps your last 50 chats with Kepler"),
+    ("100", "100", "Keeps your last 100 chats with Kepler"),
 ];
 
 const ON_OFF: [(&str, &str, &str); 2] = [("on", "On", ""), ("off", "Off", "")];
@@ -279,6 +290,15 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                                     .collect_view()}
                             </div>
                         </div>
+                        <Choice
+                            label="Past chats to keep"
+                            options=&HISTORY
+                            value=field(|s| s.chat_history.to_string())
+                            on_pick=pick(|s, v| s.chat_history = v.parse().unwrap_or(10))
+                        />
+                        <p class="setting-hint setting-warning">
+                            "Kepler's chat starts empty each time you open Arcmin, and the last one moves to Past chats beside it. The more chats you keep, the more space they can take on your computer."
+                        </p>
                         <div class="setting">
                             <p class="setting-label">"Fresh start"</p>
                             <p class="setting-hint">"Kepler forgets your chat so far. Your projects stay as they are."</p>

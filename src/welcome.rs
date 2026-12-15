@@ -38,6 +38,24 @@ struct ClaudeStatus {
     email: Option<String>,
 }
 
+/// One program Arcmin needs: is it here, or on its way?
+#[derive(Deserialize, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+enum Part {
+    #[default]
+    Missing,
+    Working,
+    Done,
+    Failed,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Default)]
+struct SetupState {
+    claude: Part,
+    git: Part,
+    apple_asks: bool,
+}
+
 #[derive(Clone, PartialEq)]
 enum Step {
     Pick,
@@ -154,6 +172,7 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
     let problem = RwSignal::new(None::<String>);
     let claude = RwSignal::new(None::<ClaudeStatus>);
     let waiting_for_claude = RwSignal::new(false);
+    let setup = RwSignal::new(SetupState::default());
 
     // The name in the greeting: whoever is signing in, as soon as we know it.
     let name = move || {
@@ -167,16 +186,33 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
         }
     };
 
+    // Look for Claude (and Git) on this computer.
+    let look = move || {
+        claude.set(None);
+        leptos::task::spawn_local(async move {
+            if let Ok(state) = tauri::call::<_, SetupState>("setup_look", &()).await {
+                setup.set(state);
+            }
+            match tauri::call::<_, ClaudeStatus>("claude_status", &OwnArgs { own: false }).await {
+                Ok(status) => claude.set(Some(status)),
+                Err(e) => problem.set(Some(e)),
+            }
+        });
+    };
+
+    tauri::listen_here::<SetupState>("setup", move |now| {
+        let before = setup.get_untracked();
+        setup.set(now);
+        if before.claude == Part::Working && now.claude == Part::Done {
+            look();
+        }
+    });
+
     // After signing in, connect Claude unless this profile already has.
     let after_sign_in = move |profile: Profile| {
         if profile.claude == "none" {
             step.set(Step::Claude { profile });
-            claude.set(None);
-            leptos::task::spawn_local(async move {
-                if let Ok(status) = tauri::call::<_, ClaudeStatus>("claude_status", &OwnArgs { own: false }).await {
-                    claude.set(Some(status));
-                }
-            });
+            look();
         } else {
             on_done.run(profile);
         }
@@ -256,11 +292,11 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
         });
     };
 
-    let check_claude_again = move |_| {
-        claude.set(None);
+    let set_up = move |_| {
+        problem.set(None);
         leptos::task::spawn_local(async move {
-            if let Ok(status) = tauri::call::<_, ClaudeStatus>("claude_status", &OwnArgs { own: false }).await {
-                claude.set(Some(status));
+            if let Err(e) = tauri::call::<_, ()>("setup_start", &()).await {
+                problem.set(Some(e));
             }
         });
     };
@@ -350,11 +386,32 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
                         None => view! { <div class="checking"><span class="spinner"></span>"Looking for Claude on this computer\u{2026}"</div> }.into_any(),
                         Some(status) if !status.installed => view! {
                             <div class="claude-missing">
-                                <p>"Arcmin needs Claude Code installed on this computer. It's free to install and uses your Claude plan."</p>
-                                <div class="row">
-                                    <button class="primary" on:click=open("https://claude.com/claude-code")>"Get Claude Code"</button>
-                                    <button class="link-button" on:click=check_claude_again>"I installed it, check again"</button>
+                                <div class="need-parts">
+                                    <SetupPart name="Claude Code" what="Needs a paid Claude plan (Pro or higher)." part=Signal::derive(move || setup.get().claude) />
+                                    <SetupPart name="Git" what="Keeps helpers out of each other's way. Free." part=Signal::derive(move || setup.get().git) />
                                 </div>
+                                {move || match setup.get().claude {
+                                    Part::Working | Part::Done => view! {
+                                        <p class="need-note">"This can take a few minutes. You can leave this window open and do something else."</p>
+                                    }
+                                    .into_any(),
+                                    now => view! {
+                                        {(now == Part::Failed).then(|| view! {
+                                            <p class="need-note">"Claude Code didn't install. Check your internet connection, then try again."</p>
+                                        })}
+                                        <div class="row">
+                                            <button class="primary" on:click=set_up>
+                                                {if now == Part::Failed { "Try again" } else { "Set it up for me" }}
+                                            </button>
+                                            <button class="link-button" on:click=move |_| look()>"Check again"</button>
+                                        </div>
+                                        {(now == Part::Failed).then(|| view! {
+                                            <button class="link-button need-own" on:click=open("https://code.claude.com/docs/en/setup")>"Install it myself"</button>
+                                        })}
+                                    }
+                                    .into_any(),
+                                }}
+                                <AppleAsks setup=setup />
                             </div>
                         }
                         .into_any(),
@@ -393,6 +450,20 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
                                     "Finish signing in to Claude in your browser. Arcmin will carry on by itself."
                                 </div>
                             </Show>
+                            <Show when=move || setup.get().git != Part::Done>
+                                <div class="need-parts">
+                                    <SetupPart name="Git" what="Keeps helpers out of each other's way. Optional." part=Signal::derive(move || setup.get().git) />
+                                </div>
+                                <Show when=move || matches!(setup.get().git, Part::Missing | Part::Failed)>
+                                    <div class="row">
+                                        <button class="link-button" on:click=set_up>
+                                            {move || if setup.get().git == Part::Failed { "Try Git again" } else { "Add Git for me" }}
+                                        </button>
+                                        <button class="link-button" on:click=open("https://git-scm.com/install")>"Install it myself"</button>
+                                    </div>
+                                </Show>
+                                <AppleAsks setup=setup />
+                            </Show>
                         }
                         .into_any(),
                     }}
@@ -414,6 +485,36 @@ pub fn Welcome(state: AuthState, on_done: Callback<Profile>) -> impl IntoView {
                 </Show>
             </div>
         </div>
+    }
+}
+
+/// One program on the setup list, with how it's going.
+#[component]
+fn SetupPart(name: &'static str, what: &'static str, part: Signal<Part>) -> impl IntoView {
+    let state = move || match part.get() {
+        Part::Missing => ("missing", "Not here yet"),
+        Part::Working => ("working", "Installing"),
+        Part::Done => ("done", "Ready"),
+        Part::Failed => ("failed", "Didn't work"),
+    };
+    view! {
+        <div class=move || format!("need-part {}", state().0)>
+            <span class="need-dot"></span>
+            <span class="choice-text">
+                <span class="choice-label">{name}</span>
+                <span class="choice-detail">{what}</span>
+            </span>
+            <span class="need-state" role="status">{move || state().1}</span>
+        </div>
+    }
+}
+
+#[component]
+fn AppleAsks(setup: RwSignal<SetupState>) -> impl IntoView {
+    view! {
+        <Show when=move || setup.get().apple_asks>
+            <p class="need-note">"Your Mac is asking to install its developer tools (that's where Git comes from). Click Install in that window."</p>
+        </Show>
     }
 }
 

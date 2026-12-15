@@ -88,7 +88,9 @@ pub enum Out {
     TextStart,
     Delta { text: String },
     Text { text: String },
-    Tool { label: String },
+    /// A step Kepler takes: what it is, the exact detail (a command, a path), and a few words
+    /// for beside the working dots. The same as a helper's.
+    Tool { label: String, detail: Option<String>, doing: String },
     Done { is_error: bool, text: Option<String> },
     Error { text: String },
     /// A project Kepler just set up.
@@ -102,7 +104,7 @@ pub enum Out {
     Exit,
 }
 
-/// One line of Kepler's saved chat (profiles/<id>/kepler/chat.jsonl), so it's there after a restart.
+/// One line of Kepler's saved chat (profiles/<id>/kepler/chat.jsonl). It starts empty each time Arcmin opens.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
     /// you, kepler, tool, problem, created, ask, answered or note.
@@ -127,7 +129,36 @@ fn kepler_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let profile = app.state::<Profiles>().current(app).ok_or("Please sign in first.")?;
     let dir = profiles::profile_dir(app, &profile.id)?.join("kepler");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // The first look at this profile's chat since Arcmin opened: begin with an empty one.
+    if let Ok(mut begun) = BEGUN.lock() {
+        if begun.insert(dir.clone()) {
+            begin_empty(&dir, crate::settings::get(app).chat_history as usize);
+        }
+    }
     Ok(dir)
+}
+
+/// The chat folders that already began this run of Arcmin with an empty chat.
+static BEGUN: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// Every time Arcmin opens, Kepler's chat and what he remembers of it start over. The old chat is
+/// already in kepler/history; one from before history existed is moved there first.
+fn begin_empty(dir: &Path, keep: usize) {
+    let chat = dir.join("chat.jsonl");
+    let history = dir.join("history");
+    if keep > 0 && history_files(&history).is_empty() && std::fs::metadata(&chat).is_ok_and(|m| m.len() > 0) {
+        let when = std::fs::metadata(&chat)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(1, |d| d.as_secs());
+        let kept = std::fs::create_dir_all(&history).and_then(|_| std::fs::copy(&chat, history.join(format!("{when}.jsonl"))));
+        if kept.is_err() {
+            return;
+        }
+    }
+    let _ = std::fs::remove_file(chat);
+    let _ = std::fs::remove_file(dir.join("session.txt"));
 }
 
 /// The most lines of Kepler's chat Arcmin keeps.
@@ -146,6 +177,121 @@ pub fn log(app: &AppHandle, entry: Entry) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
         let _ = writeln!(f, "{line}");
     }
+    save_history(app, &line);
+}
+
+// ---------- Past chats ----------
+//
+// Besides the running chat, each time Arcmin is opened gets its own file in kepler/history, written
+// line by line as the chat happens, so nothing needs saving when Arcmin closes. Settings say how
+// many of these to keep.
+
+/// When this run of Arcmin started (Unix seconds): the name of its history file.
+static RUN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+/// Note the moment Arcmin opened. Called once at startup.
+pub fn mark_run() -> u64 {
+    *RUN.get_or_init(now_secs)
+}
+
+fn history_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = kepler_dir(app)?.join("history");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// The saved chats in a folder, newest first: (when it started, its file).
+fn history_files(dir: &Path) -> Vec<(u64, PathBuf)> {
+    let mut files: Vec<(u64, PathBuf)> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+                .filter_map(|p| Some((p.file_stem()?.to_str()?.parse::<u64>().ok()?, p)))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files
+}
+
+/// Keep only the newest `keep` chats.
+fn prune(dir: &Path, keep: usize) {
+    for (_, old) in history_files(dir).into_iter().skip(keep) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+fn save_history(app: &AppHandle, line: &str) {
+    let keep = crate::settings::get(app).chat_history as usize;
+    if keep == 0 {
+        return;
+    }
+    let Ok(dir) = history_dir(app) else { return };
+    let file = dir.join(format!("{}.jsonl", mark_run()));
+    let first = !file.exists();
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+        let _ = writeln!(f, "{line}");
+    }
+    if first {
+        prune(&dir, keep);
+    }
+}
+
+/// The number of chats to keep changed: drop the ones over the limit now.
+pub fn prune_history(app: &AppHandle) {
+    if let Ok(dir) = history_dir(app) {
+        prune(&dir, crate::settings::get(app).chat_history as usize);
+    }
+}
+
+/// One saved chat, for the list of past chats.
+#[derive(Clone, Serialize)]
+pub struct PastChat {
+    pub id: String,
+    /// When that run of Arcmin started, in Unix seconds.
+    pub started: u64,
+    /// The first thing the user said in it.
+    pub title: String,
+    /// How many messages the user and Kepler wrote.
+    pub messages: usize,
+    /// Is this the chat going on right now?
+    pub current: bool,
+}
+
+fn read_entries(file: &Path) -> Vec<Entry> {
+    std::fs::read_to_string(file).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// The saved chats, newest first.
+pub fn history(app: &AppHandle) -> Vec<PastChat> {
+    let Ok(dir) = history_dir(app) else { return Vec::new() };
+    let now = mark_run();
+    history_files(&dir)
+        .into_iter()
+        .map(|(started, file)| {
+            let entries = read_entries(&file);
+            let title = entries
+                .iter()
+                .find(|e| e.who == "you" && !e.text.trim().is_empty())
+                .map(|e| e.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect::<String>())
+                .unwrap_or_else(|| "A chat with Kepler".into());
+            let messages = entries.iter().filter(|e| e.who == "you" || e.who == "kepler").count();
+            PastChat { id: started.to_string(), started, title, messages, current: started == now }
+        })
+        .collect()
+}
+
+/// Everything said in one saved chat.
+pub fn history_chat(app: &AppHandle, id: &str) -> Result<Vec<Entry>, String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return Err("That chat isn't saved.".into());
+    }
+    let file = history_dir(app)?.join(format!("{id}.jsonl"));
+    if !file.is_file() {
+        return Err("That chat isn't saved any more.".into());
+    }
+    Ok(read_entries(&file))
 }
 
 /// Kepler's saved chat, newest last.
@@ -177,7 +323,8 @@ fn conversation_exists(app: &AppHandle, folder: &Path, session: &str) -> bool {
     claude_home(app).is_some_and(|c| c.join("projects").join(claude_key(folder)).join(format!("{session}.jsonl")).is_file())
 }
 
-/// How much of one usage window is used, in percent, and when it resets (Unix seconds).
+/// How much of one usage window is used, in the whole percent Claude's own usage screen shows,
+/// and when it resets (Unix seconds).
 #[derive(Clone, Serialize, serde::Deserialize, Default)]
 pub struct Window {
     pub used: f64,
@@ -188,6 +335,20 @@ pub struct Window {
 pub struct Usage {
     pub five: Option<Window>,
     pub week: Option<Window>,
+    /// Weekly limits that only count one model, like Fable.
+    #[serde(default)]
+    pub models: Vec<ModelWindow>,
+    /// When Claude last gave these numbers (Unix seconds), so old ones can be marked as old.
+    #[serde(default)]
+    pub checked_at: Option<i64>,
+}
+
+/// A weekly limit for a single model.
+#[derive(Clone, Serialize, serde::Deserialize, Default)]
+pub struct ModelWindow {
+    pub name: String,
+    pub used: f64,
+    pub resets_at: Option<i64>,
 }
 
 impl Kepler {
@@ -342,8 +503,7 @@ pub fn with_note(content: Value, note: &str) -> Value {
 
 fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     let profile = app.state::<Profiles>().current(app).ok_or("Please sign in first.")?;
-    let dir = profiles::profile_dir(app, &profile.id)?.join("kepler");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = kepler_dir(app)?;
 
     // Kepler's one tool: setting up a project, served by Arcmin itself.
     let projects_file = profiles::profile_dir(app, &profile.id)?.join("projects.json");
@@ -377,7 +537,7 @@ fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     crate::settings::get(app).claude_args(&mut cmd, true, None);
     // Kepler works from the user's home folder, like Claude Code in a terminal.
     let work_in = app.path().home_dir().unwrap_or(dir.clone());
-    // After a restart, pick up the saved conversation if it's still there.
+    // If Kepler was stopped since Arcmin opened, pick up this run's conversation where it was.
     if inner.session.is_none() {
         inner.session = std::fs::read_to_string(dir.join("session.txt"))
             .ok()
@@ -461,9 +621,16 @@ fn handle(app: &AppHandle, event: &Value) {
                                 inner.creating.insert(id.to_string(), block["input"].clone());
                             }
                         }
-                        let label = describe_tool(block["name"].as_str().unwrap_or("a tool"), &block["input"]);
-                        log(app, Entry::new("tool", label.clone()));
-                        emit(Out::Tool { label })
+                        // Steps read the same as a helper's, with the detail and the working words.
+                        let tool = block["name"].as_str().unwrap_or("a tool");
+                        let (label, detail, doing) = if tool == "mcp__arcmin__create_project" {
+                            (describe_tool(tool, &block["input"]), None, "Setting up your project".to_string())
+                        } else {
+                            let (label, detail) = crate::helpers::describe(tool, &block["input"]);
+                            (label, detail, crate::helpers::doing(tool, &block["input"]))
+                        };
+                        log(app, Entry { detail: detail.clone(), ..Entry::new("tool", label.clone()) });
+                        emit(Out::Tool { label, detail, doing })
                     }
                     _ => {}
                 }
@@ -608,12 +775,25 @@ fn fetch_usage(app: &AppHandle) -> Option<Usage> {
     drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
-    let limits = &reply?["response"]["response"]["rate_limits"];
-    let read = |w: &Value| -> Option<Window> {
-        let used = w["utilization_precise"].as_f64().or_else(|| w["utilization"].as_f64())?;
-        Some(Window { used, resets_at: w["resets_at"].as_str().and_then(parse_time) })
-    };
-    let usage = Usage { five: read(&limits["five_hour"]), week: read(&limits["seven_day"]) };
+    read_usage(&reply?["response"]["response"]["rate_limits"], now_secs() as i64)
+}
+
+/// The usage in Claude's answer. Claude rounds up (0.1% shows as 1%), so its own whole numbers
+/// are used, and the precise ones are only rounded up here if those are missing.
+fn read_usage(limits: &Value, now: i64) -> Option<Usage> {
+    let used = |w: &Value| w["utilization"].as_f64().or_else(|| w["utilization_precise"].as_f64()).map(f64::ceil);
+    let resets_at = |w: &Value| w["resets_at"].as_str().and_then(parse_time);
+    let read = |w: &Value| Some(Window { used: used(w)?, resets_at: resets_at(w) });
+    let models = limits["model_scoped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            let name = w["display_name"].as_str().filter(|n| !n.is_empty())?.to_string();
+            Some(ModelWindow { name, used: used(w)?, resets_at: resets_at(w) })
+        })
+        .collect();
+    let usage = Usage { five: read(&limits["five_hour"]), week: read(&limits["seven_day"]), models, checked_at: Some(now) };
     (usage.five.is_some() || usage.week.is_some()).then_some(usage)
 }
 
@@ -706,7 +886,35 @@ pub fn last_usage(app: &AppHandle) -> Usage {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_time;
+    use super::{parse_time, read_usage, Usage};
+    use serde_json::json;
+
+    #[test]
+    fn usage_matches_what_claude_shows() {
+        // Shaped like a real answer from 2026-12-15.
+        let limits = json!({
+            "five_hour": { "utilization": 9, "utilization_precise": 9, "resets_at": "2026-12-15T23:19:59.570549+00:00" },
+            "seven_day": { "utilization": 1, "utilization_precise": 0.1, "resets_at": "2026-12-22T13:59:59.570572+00:00" },
+            "model_scoped": [{ "display_name": "Fable", "utilization": 2, "utilization_precise": 1.1, "resets_at": "2026-12-22T13:59:59.570765+00:00" }]
+        });
+        let usage = read_usage(&limits, 42).unwrap();
+        assert_eq!(usage.five.unwrap().used, 9.0);
+        assert_eq!(usage.week.unwrap().used, 1.0);
+        assert_eq!((usage.models[0].name.as_str(), usage.models[0].used), ("Fable", 2.0));
+        assert_eq!(usage.checked_at, Some(42));
+    }
+
+    #[test]
+    fn usage_copes_with_missing_parts() {
+        let only_precise = json!({ "seven_day": { "utilization_precise": 0.1 } });
+        let usage = read_usage(&only_precise, 1).unwrap();
+        assert_eq!(usage.week.unwrap().used, 1.0);
+        assert!(usage.five.is_none() && usage.models.is_empty());
+        assert!(read_usage(&json!(null), 1).is_none());
+        // A file saved before model limits and check times existed still opens.
+        let old: Usage = serde_json::from_str(r#"{"five":{"used":7.9,"resets_at":1},"week":null}"#).unwrap();
+        assert!(old.checked_at.is_none() && old.models.is_empty());
+    }
 
     #[test]
     fn reset_times_are_read() {
@@ -714,5 +922,31 @@ mod tests {
         assert_eq!(parse_time("2026-12-15T14:00:00+05:00"), Some(1_797_325_200));
         assert_eq!(parse_time("2026-12-15T04:10:00Z"), Some(1_797_307_800));
         assert_eq!(parse_time("soon"), None);
+    }
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use super::*;
+
+    #[test]
+    fn opening_starts_empty_and_keeps_history() {
+        let dir = std::env::temp_dir().join(format!("arcmin-begin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A chat from before history existed is moved into history.
+        std::fs::write(dir.join("chat.jsonl"), "old\n").unwrap();
+        std::fs::write(dir.join("session.txt"), "abc").unwrap();
+        begin_empty(&dir, 10);
+        assert!(!dir.join("chat.jsonl").exists() && !dir.join("session.txt").exists());
+        let files = history_files(&dir.join("history"));
+        assert_eq!(files.len(), 1);
+        assert_eq!(std::fs::read_to_string(&files[0].1).unwrap(), "old\n");
+        // Later openings only empty the chat: it is in history already.
+        std::fs::write(dir.join("chat.jsonl"), "new\n").unwrap();
+        begin_empty(&dir, 10);
+        assert!(!dir.join("chat.jsonl").exists());
+        assert_eq!(history_files(&dir.join("history")).len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

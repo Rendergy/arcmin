@@ -45,6 +45,8 @@ pub struct Settings {
     pub notes: String,
     /// More folders Kepler and helpers may use, besides each project's own.
     pub extra_folders: Vec<String>,
+    /// How many past Kepler chats to keep (one for each time Arcmin was opened). 0 keeps none.
+    pub chat_history: u32,
 }
 
 impl Default for Settings {
@@ -65,6 +67,7 @@ impl Default for Settings {
             fast: false,
             notes: String::new(),
             extra_folders: Vec::new(),
+            chat_history: 10,
         }
     }
 }
@@ -104,6 +107,7 @@ impl Settings {
             }
         }
         self.extra_folders = folders;
+        self.chat_history = self.chat_history.min(100);
         self
     }
 

@@ -15,7 +15,13 @@ enum Incoming {
     TextStart,
     Delta { text: String },
     Text { text: String },
-    Tool { label: String },
+    Tool {
+        label: String,
+        #[serde(default)]
+        detail: Option<String>,
+        #[serde(default)]
+        doing: String,
+    },
     Done { is_error: bool, text: Option<String> },
     Error { text: String },
     Created { project: crate::board::Project },
@@ -48,6 +54,31 @@ struct Saved {
     target: Option<String>,
     #[serde(default)]
     pictures: Vec<String>,
+}
+
+/// One past chat (each time Arcmin was opened is one), for the History list.
+#[derive(Deserialize, Clone, PartialEq)]
+struct PastChat {
+    id: String,
+    started: u64,
+    title: String,
+    messages: usize,
+    current: bool,
+}
+
+#[derive(Serialize)]
+struct PastArgs {
+    id: String,
+}
+
+/// A day and time people can read, like "Dec 14, 8:57 PM".
+fn when(secs: u64) -> String {
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs as f64 * 1000.0));
+    let options = js_sys::Object::new();
+    for (key, value) in [("month", "short"), ("day", "numeric"), ("hour", "numeric"), ("minute", "2-digit")] {
+        let _ = js_sys::Reflect::set(&options, &key.into(), &value.into());
+    }
+    date.to_locale_string("en-US", &options).into()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +141,8 @@ const STARTERS: [(&str, &str); 4] = [
 pub fn DashboardManager() -> impl IntoView {
     let items = RwSignal::new(Vec::<Item>::new());
     let busy = RwSignal::new(false);
+    // What Kepler is doing right now, in a few words, for beside the working dots (like a helper).
+    let doing = RwSignal::new(None::<String>);
     let draft = RwSignal::new(String::new());
     // Pictures waiting to go with the next message.
     let tray = crate::attach::Tray::new();
@@ -157,7 +190,7 @@ pub fn DashboardManager() -> impl IntoView {
         });
     };
 
-    // The chat so far, saved by Arcmin, so it's still here after a restart.
+    // The chat since Arcmin opened (it starts empty each time; older ones are under Past chats).
     leptos::task::spawn_local(async move {
         let Ok(saved) = tauri::call::<_, Vec<Saved>>("kepler_chat", &()).await else { return };
         // Anything said before the saved chat loaded stays after it.
@@ -172,7 +205,12 @@ pub fn DashboardManager() -> impl IntoView {
                     }
                 }
                 "kepler" => push(Who::Kepler, e.text, false),
-                "tool" => push(Who::Tool, e.text, false),
+                "tool" => {
+                    push(Who::Tool, e.text, false);
+                    if let Some(last) = items.with_untracked(|v| v.last().copied()) {
+                        last.detail.set_value(e.detail);
+                    }
+                }
                 "problem" => push(Who::Problem, e.text, false),
                 "note" => push(Who::Note, e.text, false),
                 "created" => push_for(Who::Created, e.text, false, e.target.unwrap_or_default()),
@@ -217,20 +255,28 @@ pub fn DashboardManager() -> impl IntoView {
                 Some(item) => item.text.update(|t| t.push_str(&text)),
                 None => push(Who::Kepler, text, true),
             },
-            Incoming::Text { text } => match live_reply() {
-                Some(item) => {
-                    item.text.set(text);
-                    item.live.set(false);
+            Incoming::Text { text } => {
+                doing.set(Some("Thinking it over".into()));
+                match live_reply() {
+                    Some(item) => {
+                        item.text.set(text);
+                        item.live.set(false);
+                    }
+                    None => push(Who::Kepler, text, false),
                 }
-                None => push(Who::Kepler, text, false),
-            },
-            Incoming::Tool { label } => {
+            }
+            Incoming::Tool { label, detail, doing: now } => {
                 settle();
+                doing.set((!now.is_empty()).then_some(now));
                 push(Who::Tool, label, false);
+                if let Some(last) = items.with_untracked(|v| v.last().copied()) {
+                    last.detail.set_value(detail);
+                }
             }
             Incoming::Done { is_error, text } => {
                 settle();
                 busy.set(false);
+                doing.set(None);
                 if is_error {
                     push(Who::Problem, text.unwrap_or_else(|| "Something went wrong.".into()), false);
                 }
@@ -266,6 +312,7 @@ pub fn DashboardManager() -> impl IntoView {
             Incoming::Exit => {
                 settle();
                 busy.set(false);
+                doing.set(None);
                 // Questions left open can't be answered any more.
                 items.with_untracked(|v| {
                     for i in v.iter().filter(|i| i.who == Who::Ask && i.answer.get_untracked().is_none()) {
@@ -300,6 +347,9 @@ pub fn DashboardManager() -> impl IntoView {
             last.pictures.set_value(pictures.clone());
         }
         draft.set(String::new());
+        if !busy.get_untracked() {
+            doing.set(Some("Thinking it over".into()));
+        }
         busy.set(true);
         leptos::task::spawn_local(async move {
             if let Err(e) = tauri::call::<_, Vec<String>>("kepler_send", &SendArgs { text: &text, pictures }).await {
@@ -322,6 +372,31 @@ pub fn DashboardManager() -> impl IntoView {
             }
         });
     }
+
+    // Past chats, kept on the side to look back at.
+    let past = RwSignal::new(Vec::<PastChat>::new());
+    let viewing = RwSignal::new(None::<(PastChat, Vec<Saved>)>);
+    let history_problem = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        busy.track();
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, Vec<PastChat>>("kepler_history", &()).await {
+                Ok(list) => {
+                    past.set(list);
+                    history_problem.set(None);
+                }
+                Err(e) => history_problem.set(Some(e)),
+            }
+        });
+    });
+    let open_past = move |chat: PastChat| {
+        leptos::task::spawn_local(async move {
+            match tauri::call::<_, Vec<Saved>>("kepler_history_chat", &PastArgs { id: chat.id.clone() }).await {
+                Ok(lines) => viewing.set(Some((chat, lines))),
+                Err(e) => history_problem.set(Some(e)),
+            }
+        });
+    };
 
     let stop = move |_| {
         leptos::task::spawn_local(async move {
@@ -350,7 +425,12 @@ pub fn DashboardManager() -> impl IntoView {
     };
 
     let thinking = move || {
-        busy.get() && items.with(|v| !v.last().is_some_and(|i| i.who == Who::Kepler && i.live.get() && !i.text.get().is_empty()))
+        busy.get()
+            && items.with(|v| {
+                !v.last().is_some_and(|i| {
+                    (i.who == Who::Kepler && i.live.get() && !i.text.get().is_empty()) || (i.who == Who::Ask && i.answer.get().is_none())
+                })
+            })
     };
 
     view! {
@@ -453,7 +533,11 @@ pub fn DashboardManager() -> impl IntoView {
                                 .into_any()
                             }
                             Who::Tool => view! {
-                                <div class="tool-chip"><span class="tool-dot"></span>{move || item.text.get()}</div>
+                                <div class="tool-chip" title=item.detail.get_value().unwrap_or_default()>
+                                    <span class="tool-dot"></span>
+                                    <span>{move || item.text.get()}</span>
+                                    {item.detail.get_value().map(|d| view! { <code class="tool-detail">{d}</code> })}
+                                </div>
                             }
                             .into_any(),
                             Who::Problem => view! { <div class="bubble problem">{move || item.text.get()}</div> }.into_any(),
@@ -511,10 +595,16 @@ pub fn DashboardManager() -> impl IntoView {
                         }}
                     </For>
                     <Show when=thinking>
-                        <div class="thinking" aria-label="Kepler is thinking">
-                            <span></span>
-                            <span></span>
-                            <span></span>
+                        <div class="thinking-row">
+                            <div class="thinking" aria-hidden="true">
+                                <span></span>
+                                <span></span>
+                                <span></span>
+                            </div>
+                            {move || {
+                                let text = doing.get().unwrap_or_else(|| "Working on it".into());
+                                view! { <span class="thinking-text" role="status">{text}</span> }
+                            }}
                         </div>
                     </Show>
                 </div>
@@ -549,6 +639,78 @@ pub fn DashboardManager() -> impl IntoView {
                     </button>
                 </div>
             </div>
+
+            <aside class="history-panel glass" class:reading=move || viewing.with(|v| v.is_some()) aria-label="Past chats">
+                <div class="history-head">
+                    {move || match viewing.get() {
+                        Some((chat, _)) => view! {
+                            <button class="ghost-button small" on:click=move |_| viewing.set(None)>"Back"</button>
+                            <span class="history-title">{when(chat.started)}</span>
+                        }
+                        .into_any(),
+                        None => view! { <span class="history-title">"Past chats"</span> }.into_any(),
+                    }}
+                </div>
+                {move || history_problem.get().map(|p| view! { <p class="history-empty">{p}</p> })}
+                {move || match viewing.get() {
+                    Some((_, lines)) => view! {
+                        <div class="history-chat" on:click=on_click>
+                            {lines
+                                .into_iter()
+                                .filter_map(|e| match e.who.as_str() {
+                                    "you" => Some(view! { <div class="bubble you">{e.text}</div> }.into_any()),
+                                    "kepler" => Some(
+                                        view! { <div class="bubble kepler" inner_html=markdown::to_html(&split_choices(&e.text).0)></div> }.into_any(),
+                                    ),
+                                    "tool" => Some(
+                                        view! {
+                                            <div class="tool-chip" title=e.detail.clone().unwrap_or_default()>
+                                                <span class="tool-dot"></span>
+                                                <span>{e.text}</span>
+                                            </div>
+                                        }
+                                        .into_any(),
+                                    ),
+                                    "problem" => Some(view! { <div class="bubble problem">{e.text}</div> }.into_any()),
+                                    "note" => Some(view! { <div class="note-line">{e.text}</div> }.into_any()),
+                                    "created" => Some(view! { <div class="note-line">{format!("Kepler set up {}", e.text)}</div> }.into_any()),
+                                    _ => None,
+                                })
+                                .collect_view()}
+                        </div>
+                    }
+                    .into_any(),
+                    None => view! {
+                        <div class="history-list">
+                            <Show when=move || past.with(|p| p.is_empty()) && history_problem.with(|p| p.is_none())>
+                                <p class="history-empty">"No past chats yet. Each time you open Arcmin, your chat with Kepler is saved here."</p>
+                            </Show>
+                            <For each=move || past.get() key=|c| (c.id.clone(), c.messages) let:chat>
+                                {
+                                    let open = chat.clone();
+                                    view! {
+                                        <button class="history-item" on:click=move |_| open_past(open.clone())>
+                                            <span class="history-when">
+                                                {when(chat.started)}
+                                                {chat.current.then(|| view! { <span class="history-now">"This chat"</span> })}
+                                            </span>
+                                            <span class="history-name">{chat.title.clone()}</span>
+                                            <span class="history-count">
+                                                {match chat.messages {
+                                                    1 => "1 message".to_string(),
+                                                    n => format!("{n} messages"),
+                                                }}
+                                            </span>
+                                        </button>
+                                    }
+                                }
+                            </For>
+                            <p class="history-foot">"Choose how many chats to keep in Settings."</p>
+                        </div>
+                    }
+                    .into_any(),
+                }}
+            </aside>
         </section>
     }
 }
