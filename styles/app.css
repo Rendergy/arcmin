@@ -3986,3 +3986,80 @@ button.gallery-item:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Jobs menu ---------- */
+.jobs {
+  position: relative;
+  flex: none;
+}
+
+.attach:disabled {
+  opacity: 0.35;
+  cursor: default;
+  transform: none;
+}
+
+.jobs-button.active {
+  background: rgba(45, 226, 192, 0.2);
+  color: var(--ink);
+}
+
+.jobs-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.jobs-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 12px);
+  z-index: 41;
+  width: 300px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 18px;
+  background: rgba(24, 21, 52, 0.98);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  animation: rise 0.18s var(--ease) both;
+}
+
+.jobs-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.jobs-item:hover,
+.jobs-item:focus-visible {
+  background: rgba(45, 226, 192, 0.14);
+  outline: none;
+}
+
+.jobs-item.fresh {
+  margin-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0 0 12px 12px;
+}
+
+.jobs-name {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.jobs-what {
+  font-size: 13px;
+  color: var(--ink-soft);
+}

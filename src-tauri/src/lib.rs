@@ -216,8 +216,21 @@ fn helper_add(app: AppHandle, helpers: State<'_, Helpers>, project: String, spec
 }
 
 #[tauri::command]
-fn helper_remove(app: AppHandle, helpers: State<'_, Helpers>, project: String, helper: String) -> Result<(), String> {
-    helpers.remove(&app, &project, &helper)
+async fn helper_remove(app: AppHandle, project: String, helper: String) -> Result<(), String> {
+    use tauri::Manager;
+    // Their copy is merged and removed first, which can take a moment.
+    tauri::async_runtime::spawn_blocking(move || app.state::<Helpers>().remove(&app, &project, &helper))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// A job from the Jobs menu in a helper's chat.
+#[tauri::command]
+async fn helper_job(app: AppHandle, project: String, helper: String, job: String) -> Result<(), String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || app.state::<Helpers>().job(&app, &project, &helper, &job))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -470,6 +483,7 @@ pub fn run() {
             kepler_send,
             kepler_answer,
             kepler_reset,
+            helper_job,
             settings_add_folder,
             kepler_stop,
             usage_now,

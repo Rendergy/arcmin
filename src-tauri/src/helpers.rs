@@ -172,6 +172,16 @@ fn chat_file(app: &AppHandle, project: &str, helper: &str) -> Result<PathBuf, St
     Ok(project_dir(app, project)?.join(format!("chat-{helper}.jsonl")))
 }
 
+/// Jobs from the chat's Jobs menu that go in plain words. (Claude Code's own review commands only look
+/// at changes not saved yet, and Arcmin saves a helper's work after every turn.)
+const JOB_REVIEW: &str = "Please review this project's code for bugs and problems. Look at the whole project, not just \
+recent changes. Tell me what you found in plain words, most serious first, then fix the clear-cut ones and say what you fixed.";
+const JOB_SECURITY: &str = "Please check this project for security problems: secrets or keys in the code, unsafe handling \
+of what people type or upload, risky add-ons and libraries, and anything someone could misuse. Explain what you find in plain \
+words, most serious first, then fix the clear-cut ones and say what you fixed.";
+const JOB_TIDY: &str = "Please tidy up this project's code without changing what it does: remove leftovers and repeats, \
+make confusing parts simpler, and keep everything working. Test it afterwards and say briefly what you changed.";
+
 /// Who a helper is, added to Claude Code's own instructions.
 fn persona(name: &str, project: &crate::projects::Project, specialty: Option<&str>, own_copy: bool) -> String {
     let mut extra = String::new();
@@ -515,12 +525,17 @@ impl Helpers {
             self.start(app, project, helper)?;
         }
         self.append(app, project, helper, Entry { who: "note".into(), text: note.to_string(), detail: None, request: None, pictures: Vec::new() });
-        let mut text = match self.catch_up(helper, false) {
-            Some(clash) => format!("{text}\n\n({clash})"),
-            None => text.to_string(),
-        };
-        if let Some(update) = self.notes_update(app, project, helper) {
-            text = format!("{text}\n\n{update}");
+        // A command like /compact goes exactly as written (anything after it would become its options).
+        let command = text.starts_with('/');
+        let clash = self.catch_up(helper, false);
+        let mut text = text.to_string();
+        if !command {
+            if let Some(clash) = clash {
+                text = format!("{text}\n\n({clash})");
+            }
+            if let Some(update) = self.notes_update(app, project, helper) {
+                text = format!("{text}\n\n{update}");
+            }
         }
         self.write(helper, &json!({ "type": "user", "message": { "role": "user", "content": text } }))?;
         if let Ok(mut runs) = self.runs.lock() {
@@ -655,6 +670,11 @@ impl Helpers {
                     self.set_session(app, project, helper, id);
                 }
             }
+            "system" if event["subtype"] == "compact_boundary" => {
+                let text = format!("{name}'s chat is condensed");
+                save("note", text.clone(), None, None);
+                emit(Out::Note { text });
+            }
             "stream_event" => {
                 let e = &event["event"];
                 match e["type"].as_str().unwrap_or("") {
@@ -777,8 +797,8 @@ one sentence what you fixed."
                             let text = format!(
                                 "{name}'s latest work clashes with a teammate's, so it isn't in the project folder yet. Ask {name} to merge {main_ref} into their branch."
                             );
-                            save("problem", text.clone(), None, None);
-                            emit(Out::Problem { text });
+                            save("note", text.clone(), None, None);
+                            emit(Out::Note { text });
                         }
                     }
                     None => {
@@ -792,6 +812,43 @@ one sentence what you fixed."
             }
             _ => {}
         }
+    }
+
+    /// A job from the Jobs menu in a helper's chat.
+    pub fn job(&self, app: &AppHandle, project: &str, helper: &str, job: &str) -> Result<(), String> {
+        let name = {
+            let _g = self.files.lock().map_err(|_| "busy")?;
+            load(app, project)?.into_iter().find(|h| h.id == helper).ok_or("That helper went home.")?.name
+        };
+        let (text, note) = match job {
+            "review" => (JOB_REVIEW, format!("You asked {name} to review the code")),
+            "security" => (JOB_SECURITY, format!("You asked {name} to check for security problems")),
+            "tidy" => (JOB_TIDY, format!("You asked {name} to tidy up the code")),
+            "notes" => ("/init", format!("You asked {name} to write notes about the project")),
+            "condense" => ("/compact", format!("You asked {name} to condense this chat")),
+            "fresh" => return self.fresh(app, project, helper, &name),
+            _ => return Err("Arcmin doesn't know that job.".into()),
+        };
+        self.send_from_arcmin(app, project, helper, text, &note)
+    }
+
+    /// Start a helper's chat over: they forget the conversation so far (the chat log stays on screen).
+    fn fresh(&self, app: &AppHandle, project: &str, helper: &str, name: &str) -> Result<(), String> {
+        self.kill(helper);
+        {
+            let _g = self.files.lock().map_err(|_| "busy")?;
+            let mut list = load(app, project)?;
+            if let Some(h) = list.iter_mut().find(|h| h.id == helper) {
+                h.session = None;
+                h.notes_seen = None;
+            }
+            save(app, project, &list)?;
+        }
+        let text = format!("{name} starts a fresh chat from here");
+        self.append(app, project, helper, Entry { who: "note".into(), text: text.clone(), detail: None, request: None, pictures: Vec::new() });
+        let _ = app.emit("helper", Event { project: project.into(), helper: helper.into(), out: Out::Note { text } });
+        let _ = app.emit("helper", Event { project: project.into(), helper: helper.into(), out: Out::Exit });
+        Ok(())
     }
 
     /// The user's changed notes, when this helper hasn't been given them yet (and mark them given).

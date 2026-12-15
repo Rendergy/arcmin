@@ -985,6 +985,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                     on:drop=move |ev| tray.drop(ev)
                 >
                     <crate::attach::AttachButton tray=tray />
+                    <crate::jobs::JobsButton project=pid helper=selected.into() busy=busy.into() problem=problem />
                     <textarea
                         node_ref=input_ref
                         rows="1"
