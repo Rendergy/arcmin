@@ -1,0 +1,83 @@
+# Builds the Windows and Mac downloads, signs them for the in-app updater, and puts them in a draft
+# release. Nobody sees a draft until it's published by hand on the Releases page.
+# Needs the TAURI_SIGNING_PRIVATE_KEY secret.
+name: Prepare a release
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  TRUNK_VERSION: v0.22.2
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the build tools
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          mkdir -p "$RUNNER_TEMP/tools"
+          curl -fsSL -o "$RUNNER_TEMP/trunk.zip" "https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION/trunk-x86_64-pc-windows-msvc.zip"
+          unzip -q "$RUNNER_TEMP/trunk.zip" -d "$RUNNER_TEMP/tools"
+          cygpath -w "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Build
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis --config src-tauri/tauri.release.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe.sig
+          if-no-files-found: error
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the build tools
+        run: |
+          rustup target add wasm32-unknown-unknown aarch64-apple-darwin x86_64-apple-darwin
+          mkdir -p "$HOME/tools"
+          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION/trunk-aarch64-apple-darwin.tar.gz" | tar -xz -C "$HOME/tools"
+          echo "$HOME/tools" >> "$GITHUB_PATH"
+      - name: Build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg --config src-tauri/tauri.release.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: |
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+            target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+          if-no-files-found: error
+
+  draft:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+      - run: node scripts/release.mjs built ready
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p 'require("./ready/latest.json").version')
+          gh release create "v$version" ready/* --draft --target "$GITHUB_SHA" --title "Arcmin $version" --notes-file release-page.md
