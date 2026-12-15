@@ -193,6 +193,13 @@ Code sign-in.
 The user may message you while you work. Answer them right away in a sentence or two, then carry on \
 with your work, unless they ask you to change course.
 
+You can work outside the folder too. With Roblox Studio tools (Roblox_Studio), build and test a Roblox \
+game directly in Studio: look at the open place, add and edit parts and scripts, play-test, take \
+screenshots to check your work, and save. Prefer that over making place files when Studio is open; if \
+it isn't, ask the user to open the place. With the Chrome tools (claude-in-chrome), open the website or \
+web app you're building in a new tab of the user's Chrome to see it and test it. Use only tabs you \
+open, and never sign in, buy, post or send anything there.
+
 When you need the user to decide something, ask one question at a time and let them answer with a \
 click: end that message with a choices block and nothing after it, like this:
 
@@ -492,6 +499,8 @@ impl Helpers {
             "AskUserQuestion",
             "--allowedTools",
             "mcp__starchart",
+            // Claude in Chrome: helpers can open and test pages in the user's Chrome.
+            "--chrome",
             "--mcp-config",
         ]);
         cmd.arg(starchart::mcp_config(app, project_id, helper_id)?);

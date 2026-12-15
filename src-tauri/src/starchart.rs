@@ -458,7 +458,7 @@ impl StarChart {
 pub fn mcp_config(app: &AppHandle, project: &str, helper: &str) -> Result<PathBuf, String> {
     let file = system_file(app, project)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let config = json!({
+    let mut config = json!({
         "mcpServers": {
             "starchart": {
                 "type": "stdio",
@@ -467,9 +467,30 @@ pub fn mcp_config(app: &AppHandle, project: &str, helper: &str) -> Result<PathBu
             }
         }
     });
+    // Roblox Studio comes with its own connector: with it, helpers see and edit the open place
+    // directly in Studio.
+    if let Some(studio) = roblox_studio_connector() {
+        config["mcpServers"]["Roblox_Studio"] = studio;
+    }
     let path = file.with_file_name(format!("starchart-{helper}.json"));
     std::fs::write(&path, serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Roblox Studio's connector, if Studio is installed on this computer.
+fn roblox_studio_connector() -> Option<serde_json::Value> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Roblox");
+    dir.join("mcp.bat").is_file().then(|| {
+        json!({
+            "type": "stdio",
+            "command": "cmd.exe",
+            // The same form Roblox gives in its own setup steps; cd takes paths with spaces as they are.
+            "args": ["/c", "cd /d %LOCALAPPDATA%\\Roblox && .\\mcp.bat"],
+        })
+    })
 }
 
 /// What the helpers are told about the Star Chart.
