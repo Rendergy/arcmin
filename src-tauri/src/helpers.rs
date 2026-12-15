@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::copies;
 use crate::kepler;
 use crate::profiles::{self, Profiles};
 use crate::projects::Projects;
@@ -45,6 +46,9 @@ pub struct Helper {
     /// What the user hired them for, like "UI design".
     #[serde(default)]
     pub specialty: Option<String>,
+    /// Their own copy of the project (a git worktree), when they have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
 }
 
 /// A helper as the screen sees it: who, and what they're up to right now.
@@ -67,6 +71,9 @@ pub struct Entry {
     /// For "ask": the question's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// Pictures sent with the message (saved files).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
 }
 
 /// A helper's conversation, and which of its questions still need an answer.
@@ -118,12 +125,18 @@ struct Run {
     pending: HashMap<String, Pending>,
     /// Star Chart tool calls waiting to see whether they worked: tool use id -> (tool, input).
     chart: HashMap<String, (String, Value)>,
+    /// For a helper with their own copy: (the project folder, their copy).
+    copy: Option<(PathBuf, PathBuf)>,
+    /// How many times in a row Arcmin asked them to sort out a clash with teammates' work.
+    clashes: u8,
 }
 
 #[derive(Default)]
 pub struct Helpers {
     runs: Mutex<HashMap<String, Run>>,
     files: Mutex<()>,
+    /// One copy change at a time (git can't share a folder between two commands).
+    copies: Mutex<()>,
 }
 
 fn now() -> u64 {
@@ -157,8 +170,18 @@ fn chat_file(app: &AppHandle, project: &str, helper: &str) -> Result<PathBuf, St
 }
 
 /// Who a helper is, added to Claude Code's own instructions.
-fn persona(name: &str, project: &crate::projects::Project, specialty: Option<&str>) -> String {
+fn persona(name: &str, project: &crate::projects::Project, specialty: Option<&str>, own_copy: bool) -> String {
     let mut extra = String::new();
+    if own_copy {
+        extra.push_str(
+            "\n\nYou work in your own copy of the project (a git worktree on your own branch), so teammates \
+can work at the same time without getting in each other's way. Arcmin saves your work and adds it to the \
+project's main folder after each of your turns, and brings in teammates' work at the start of each turn, so \
+you don't need to commit, push or merge yourself. Stay on your branch. If Arcmin tells you your work clashes \
+with a teammate's, merge the branch it names into yours, fix the conflicts keeping both people's work, and \
+commit.",
+        );
+    }
     match specialty {
         Some(s) => extra.push_str(&format!(
             "\n\nYou were hired for {s}. That's your specialty on this team: focus on work in that area and \
@@ -298,7 +321,7 @@ fn doing(name: &str, input: &Value) -> String {
 }
 
 /// The question the user sees when a helper needs an OK.
-fn ask_label(name: &str, tool: &str, input: &Value) -> (String, Option<String>) {
+pub(crate) fn ask_label(name: &str, tool: &str, input: &Value) -> (String, Option<String>) {
     let file = |key| file_name(input, key).unwrap_or("a file".into());
     match tool {
         "Bash" | "PowerShell" => (format!("{name} wants to run a command"), input["command"].as_str().map(str::to_string)),
@@ -350,6 +373,7 @@ impl Helpers {
             created: now(),
             session: None,
             specialty: specialty.map(|s| s.trim().chars().take(60).collect::<String>()).filter(|s| !s.is_empty()),
+            copy: None,
         };
         list.push(helper.clone());
         save(app, project, &list)?;
@@ -361,6 +385,19 @@ impl Helpers {
         self.kill(helper);
         let _g = self.files.lock().map_err(|_| "busy")?;
         let mut list = load(app, project)?;
+        // Their copy goes; what they did is merged in first when it can be, and their branch stays.
+        let leaving = list.iter().find(|h| h.id == helper).cloned();
+        let folder = app.state::<Projects>().get(app, project).ok().and_then(|p| p.folder);
+        if let (Some(h), Some(folder)) = (leaving, folder) {
+            if let Some(copy) = &h.copy {
+                let _c = self.copies.lock();
+                let (main, copy) = (Path::new(&folder), Path::new(copy));
+                if copy.is_dir() {
+                    let _ = copies::hand_in(main, copy, &h.name);
+                    copies::remove(main, copy);
+                }
+            }
+        }
         list.retain(|h| h.id != helper);
         save(app, project, &list)?;
         let _ = std::fs::remove_file(chat_file(app, project, helper)?);
@@ -429,7 +466,8 @@ impl Helpers {
     }
 
     /// Send the user's message, starting the helper first if it isn't running.
-    pub fn send(&self, app: &AppHandle, project: &str, helper: &str, text: &str) -> Result<(), String> {
+    pub fn send(&self, app: &AppHandle, project: &str, helper: &str, text: &str, pictures: &[String]) -> Result<(), String> {
+        let pictures = crate::pictures::prepare(app, pictures)?;
         let alive = {
             let mut runs = self.runs.lock().map_err(|_| "busy")?;
             let alive = runs.get_mut(helper).is_some_and(|run| matches!(run.child.try_wait(), Ok(None)));
@@ -441,8 +479,12 @@ impl Helpers {
         if !alive {
             self.start(app, project, helper)?;
         }
-        self.append(app, project, helper, Entry { who: "you".into(), text: text.to_string(), detail: None, request: None });
-        self.write(helper, &json!({ "type": "user", "message": { "role": "user", "content": text } }))?;
+        self.append(app, project, helper, Entry { who: "you".into(), text: text.to_string(), detail: None, request: None, pictures: pictures.paths.clone() });
+        let sent = match self.catch_up(helper, true) {
+            Some(clash) => format!("{text}\n\n({clash})"),
+            None => text.to_string(),
+        };
+        self.write(helper, &json!({ "type": "user", "message": { "role": "user", "content": pictures.content(&sent) } }))?;
         if let Ok(mut runs) = self.runs.lock() {
             if let Some(run) = runs.get_mut(helper) {
                 run.busy = true;
@@ -465,7 +507,11 @@ impl Helpers {
         if !alive {
             self.start(app, project, helper)?;
         }
-        self.append(app, project, helper, Entry { who: "note".into(), text: note.to_string(), detail: None, request: None });
+        self.append(app, project, helper, Entry { who: "note".into(), text: note.to_string(), detail: None, request: None, pictures: Vec::new() });
+        let text = match self.catch_up(helper, false) {
+            Some(clash) => format!("{text}\n\n({clash})"),
+            None => text.to_string(),
+        };
         self.write(helper, &json!({ "type": "user", "message": { "role": "user", "content": text } }))?;
         if let Ok(mut runs) = self.runs.lock() {
             if let Some(run) = runs.get_mut(helper) {
@@ -482,10 +528,36 @@ impl Helpers {
         if !std::path::Path::new(&folder).is_dir() {
             return Err(format!("The project's folder is missing: {folder}"));
         }
-        let helper = {
+        let mut helper = {
             let _g = self.files.lock().map_err(|_| "busy")?;
             load(app, project_id)?.into_iter().find(|h| h.id == helper_id).ok_or("That helper went home.")?
         };
+        // A helper gets their own copy before their first turn. (One who already has a conversation
+        // keeps working in the project folder: a conversation only picks up again where it started.)
+        if helper.copy.is_none() && helper.session.is_none() {
+            let made = {
+                let _c = self.copies.lock();
+                copies::make(app, project_id, Path::new(&folder), helper_id, &helper.name)
+            };
+            if let Some(copy) = made {
+                helper.copy = Some(copy.clone());
+                let _g = self.files.lock().map_err(|_| "busy")?;
+                let mut list = load(app, project_id)?;
+                if let Some(h) = list.iter_mut().find(|h| h.id == helper_id) {
+                    h.copy = Some(copy);
+                }
+                save(app, project_id, &list)?;
+            }
+        }
+        let copy = match &helper.copy {
+            Some(copy) => {
+                let _c = self.copies.lock();
+                copies::ensure(Path::new(&folder), Path::new(copy), &helper.name, helper_id)?;
+                Some((PathBuf::from(&folder), PathBuf::from(copy)))
+            }
+            None => None,
+        };
+        let work_in = copy.as_ref().map(|(_, c)| c.clone()).unwrap_or_else(|| PathBuf::from(&folder));
 
         let mut cmd = kepler::claude_command(app)?;
         cmd.args([
@@ -506,11 +578,11 @@ impl Helpers {
         cmd.arg(starchart::mcp_config(app, project_id, helper_id)?);
         crate::settings::get(app).claude_args(&mut cmd, false);
         cmd.arg("--append-system-prompt");
-        cmd.arg(persona(&helper.name, &project, helper.specialty.as_deref()));
+        cmd.arg(persona(&helper.name, &project, helper.specialty.as_deref(), copy.is_some()));
         if let Some(session) = &helper.session {
             cmd.args(["--resume", session]);
         }
-        cmd.current_dir(&folder);
+        cmd.current_dir(&work_in);
         let mut child = cmd.spawn().map_err(kepler::start_problem)?;
         let stdout = child.stdout.take().ok_or("no output from Claude Code")?;
         let stderr = child.stderr.take().ok_or("no error output from Claude Code")?;
@@ -546,7 +618,7 @@ impl Helpers {
         self.runs
             .lock()
             .map_err(|_| "busy")?
-            .insert(helper_id.to_string(), Run { project: project_id.to_string(), child, stdin, busy: false, pending: HashMap::new(), chart: HashMap::new() });
+            .insert(helper_id.to_string(), Run { project: project_id.to_string(), child, stdin, busy: false, pending: HashMap::new(), chart: HashMap::new(), copy, clashes: 0 });
         Ok(())
     }
 
@@ -555,7 +627,7 @@ impl Helpers {
             let _ = app.emit("helper", Event { project: project.to_string(), helper: helper.to_string(), out });
         };
         let save = |who: &str, text: String, detail: Option<String>, request: Option<String>| {
-            self.append(app, project, helper, Entry { who: who.into(), text, detail, request });
+            self.append(app, project, helper, Entry { who: who.into(), text, detail, request, pictures: Vec::new() });
         };
         match event["type"].as_str().unwrap_or("") {
             "system" if event["subtype"] == "init" => {
@@ -643,12 +715,17 @@ impl Helpers {
             }
             "rate_limit_event" => kepler::record_usage(app, event),
             "result" => {
-                if let Ok(mut runs) = self.runs.lock() {
-                    if let Some(run) = runs.get_mut(helper) {
-                        run.busy = false;
-                        run.pending.clear();
-                    }
-                }
+                let copy = self.runs.lock().ok().and_then(|mut runs| {
+                    let run = runs.get_mut(helper)?;
+                    run.busy = false;
+                    run.pending.clear();
+                    run.copy.clone()
+                });
+                // Their work joins the project folder.
+                let clash = copy.and_then(|(main, copy)| {
+                    let _c = self.copies.lock();
+                    copies::hand_in(&main, &copy, name).err()
+                });
                 let is_error = event["is_error"].as_bool().unwrap_or(false);
                 // The work spent grows the helper's planet.
                 let usage = &event["usage"];
@@ -663,9 +740,61 @@ impl Helpers {
                     save("problem", t.clone(), None, None);
                 }
                 emit(Out::Done { is_error, text });
+                match clash {
+                    Some(main_ref) => {
+                        let tries = self.runs.lock().ok().and_then(|mut r| r.get_mut(helper).map(|run| {
+                            run.clashes += 1;
+                            run.clashes
+                        }));
+                        if tries.is_some_and(|t| t <= 2) {
+                            let ask = format!(
+                                "Arcmin couldn't add your work to the project folder: it clashes with changes a teammate (or the user) \
+made there. Merge {main_ref} into your branch, fix the conflicts keeping both sides' work, and commit. Then say in \
+one sentence what you fixed."
+                            );
+                            let _ = self.send_from_arcmin(app, project, helper, &ask, &format!("{name} is sorting out a clash with a teammate's work"));
+                        } else {
+                            let text = format!(
+                                "{name}'s latest work clashes with a teammate's, so it isn't in the project folder yet. Ask {name} to merge {main_ref} into their branch."
+                            );
+                            save("problem", text.clone(), None, None);
+                            emit(Out::Problem { text });
+                        }
+                    }
+                    None => {
+                        if let Ok(mut r) = self.runs.lock() {
+                            if let Some(run) = r.get_mut(helper) {
+                                run.clashes = 0;
+                            }
+                        }
+                    }
+                }
             }
             _ => {}
         }
+    }
+
+    /// Before a turn: bring teammates' work into the helper's copy. Returns a note for the helper when
+    /// it clashes with their own changes. A message from the user starts the clash count again.
+    fn catch_up(&self, helper: &str, from_user: bool) -> Option<String> {
+        let copy = self.runs.lock().ok().and_then(|mut runs| {
+            let run = runs.get_mut(helper)?;
+            if from_user {
+                run.clashes = 0;
+            }
+            // Mid-turn messages wait: the helper is changing files right now.
+            if run.busy {
+                return None;
+            }
+            run.copy.clone()
+        })?;
+        let _c = self.copies.lock();
+        copies::catch_up(&copy.0, &copy.1).err().map(|main_ref| {
+            format!(
+                "Arcmin: teammates' newest work clashes with yours, so it isn't in your copy yet. When you can, merge \
+{main_ref} into your branch, fix the conflicts keeping both sides' work, and commit."
+            )
+        })
     }
 
     /// The user's answer to a helper's question: allow once, always allow here, or no.
@@ -694,7 +823,7 @@ impl Helpers {
             (false, _) => "You said no",
         }
         .to_string();
-        self.append(app, project, helper, Entry { who: "note".into(), text: text.clone(), detail: None, request: Some(request.to_string()) });
+        self.append(app, project, helper, Entry { who: "note".into(), text: text.clone(), detail: None, request: Some(request.to_string()), pictures: Vec::new() });
         let _ = app.emit("helper", Event { project: project.into(), helper: helper.into(), out: Out::Answered { request: request.into(), text } });
         Ok(())
     }
@@ -721,7 +850,7 @@ impl Helpers {
                 }
             });
         }
-        self.append(app, project, helper, Entry { who: "note".into(), text: "You stopped them".into(), detail: None, request: None });
+        self.append(app, project, helper, Entry { who: "note".into(), text: "You stopped them".into(), detail: None, request: None, pictures: Vec::new() });
         let _ = app.emit("helper", Event { project: project.into(), helper: helper.into(), out: Out::Note { text: "You stopped them".into() } });
     }
 

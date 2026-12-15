@@ -3853,3 +3853,102 @@ button.gallery-item:hover {
 .engine-busy .cloud b {
   animation-play-state: paused;
 }
+
+/* ---------- Pictures in chat ---------- */
+.composer {
+  padding-left: 10px;
+}
+
+.composer.dropping {
+  border-color: rgba(45, 226, 192, 0.8);
+  box-shadow: 0 0 0 4px rgba(45, 226, 192, 0.16);
+  background: rgba(45, 226, 192, 0.08);
+}
+
+.attach {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink-soft, rgba(255, 255, 255, 0.75));
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.attach:hover {
+  background: rgba(45, 226, 192, 0.16);
+  color: var(--ink);
+  transform: scale(1.06);
+}
+
+.attach:focus-visible,
+.tray-remove:focus-visible {
+  outline: 2px solid rgba(45, 226, 192, 0.9);
+  outline-offset: 2px;
+}
+
+.picture-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 18px 10px;
+}
+
+.tray-picture {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  border-radius: 14px;
+  overflow: visible;
+}
+
+.tray-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.tray-remove {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 2px solid rgba(10, 14, 30, 0.9);
+  background: #e8eaf2;
+  color: #0a0e1e;
+  cursor: pointer;
+}
+
+.tray-remove:hover {
+  background: #ff8a8a;
+}
+
+.sent-pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.sent-pictures img {
+  max-width: 220px;
+  max-height: 160px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  object-fit: cover;
+}
+
+.sent-pictures:only-child {
+  margin-bottom: 0;
+}

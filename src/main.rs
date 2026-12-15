@@ -1,3 +1,4 @@
+mod attach;
 mod board;
 mod images;
 mod kepler;

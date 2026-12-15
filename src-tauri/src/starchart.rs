@@ -478,7 +478,7 @@ pub fn mcp_config(app: &AppHandle, project: &str, helper: &str) -> Result<PathBu
 }
 
 /// Roblox Studio's connector, if Studio is installed on this computer.
-fn roblox_studio_connector() -> Option<serde_json::Value> {
+pub(crate) fn roblox_studio_connector() -> Option<serde_json::Value> {
     if !cfg!(windows) {
         return None;
     }

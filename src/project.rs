@@ -35,6 +35,8 @@ struct SavedEntry {
     text: String,
     detail: Option<String>,
     request: Option<String>,
+    #[serde(default)]
+    pictures: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +93,8 @@ struct Item {
     can_always: bool,
     /// For a question: how the user answered, once they have.
     answer: RwSignal<Option<String>>,
+    /// Pictures the user sent with a message (addresses the window can show).
+    pictures: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -149,6 +153,7 @@ struct SendArgs {
     project: String,
     helper: String,
     text: String,
+    pictures: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -221,6 +226,8 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
     let items = RwSignal::new(Vec::<Item>::new());
     let busy = RwSignal::new(false);
     let draft = RwSignal::new(String::new());
+    // Pictures waiting to go with the next message.
+    let tray = crate::attach::Tray::new();
     // Design Mockups for this project, and the one open on its page.
     let mockups = RwSignal::new(Vec::<crate::mockups::MockupSet>::new());
     let mockup_open = RwSignal::new(None::<String>);
@@ -260,7 +267,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         let id = next_id.get_value();
         next_id.set_value(id + 1);
         let (text, live, answer) = owner.with_value(|o| o.with(|| (RwSignal::new(text), RwSignal::new(live), RwSignal::new(answer))));
-        items.update(|v| v.push(Item { id, who, text, live, detail, request, can_always, answer }));
+        items.update(|v| v.push(Item { id, who, text, live, detail, request, can_always, answer, pictures: Vec::new() }));
     };
     let say = move |who: Who, text: String| push(who, text, false, None, None, false, None);
     let live_reply = move || items.with_untracked(|v| v.last().cloned()).filter(|i| i.who == Who::Helper && i.live.get_untracked());
@@ -303,7 +310,17 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                 chat.entries.iter().filter(|e| e.who == "note").filter_map(|e| Some((e.request.clone()?, e.text.clone()))).collect();
             for e in chat.entries {
                 match e.who.as_str() {
-                    "you" => say(Who::You, e.text),
+                    "you" => {
+                        say(Who::You, e.text);
+                        let urls: Vec<String> = e.pictures.iter().map(|p| tauri::file_url(p)).collect();
+                        if !urls.is_empty() {
+                            items.update(|v| {
+                                if let Some(last) = v.last_mut() {
+                                    last.pictures = urls;
+                                }
+                            });
+                        }
+                    }
                     "helper" => say(Who::Helper, e.text),
                     "tool" => push(Who::Tool, e.text, false, e.detail, None, false, None),
                     "problem" => say(Who::Problem, e.text),
@@ -497,10 +514,19 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
     let send = move |text: String| {
         let text = text.trim().to_string();
         let Some(helper) = selected.get_untracked() else { return };
-        if text.is_empty() {
+        if text.is_empty() && tray.is_empty() {
             return;
         }
+        let pictures = tray.take();
         say(Who::You, text.clone());
+        if !pictures.is_empty() {
+            let shown = pictures.clone();
+            items.update(|v| {
+                if let Some(last) = v.last_mut() {
+                    last.pictures = shown;
+                }
+            });
+        }
         draft.set(String::new());
         busy.set(true);
         set_flags(&helper, Some(true), None);
@@ -508,7 +534,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
             set_doing(&helper, Some("Thinking it over"));
         }
         leptos::task::spawn_local(async move {
-            if let Err(e) = tauri::call::<_, ()>("helper_send", &SendArgs { project: pid.get_value(), helper: helper.clone(), text }).await {
+            if let Err(e) = tauri::call::<_, ()>("helper_send", &SendArgs { project: pid.get_value(), helper: helper.clone(), text, pictures }).await {
                 busy.set(false);
                 set_flags(&helper, Some(false), None);
                 say(Who::Problem, e);
@@ -647,7 +673,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                 Ok(Some((helper, idea))) => {
                     let text = format!("Yes, let's do your idea: {idea}");
                     set_flags(&helper, Some(true), None);
-                    if let Err(e) = tauri::call::<_, ()>("helper_send", &SendArgs { project: pid.get_value(), helper: helper.clone(), text }).await {
+                    if let Err(e) = tauri::call::<_, ()>("helper_send", &SendArgs { project: pid.get_value(), helper: helper.clone(), text, pictures: Vec::new() }).await {
                         problem.set(Some(e));
                     }
                     // Reload their conversation so the message shows.
@@ -818,7 +844,16 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                         {
                             let item_id = item.id;
                             match item.who {
-                                Who::You => view! { <div class="bubble you">{move || item.text.get()}</div> }.into_any(),
+                                Who::You => {
+                                    let pictures = item.pictures.clone();
+                                    view! {
+                                        <div class="bubble you">
+                                            <crate::attach::SentPictures urls=pictures />
+                                            {move || item.text.get()}
+                                        </div>
+                                    }
+                                    .into_any()
+                                }
                                 Who::Helper => {
                                     let active = Signal::derive(move || !busy.get() && items.with(|v| v.last().map(|l| l.id)) == Some(item_id));
                                     view! {
@@ -941,10 +976,19 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                         </div>
                     })
                 }}
-                <div class="composer">
+                <crate::attach::TrayView tray=tray />
+                <div
+                    class="composer"
+                    class:dropping=move || tray.dropping.get()
+                    on:dragover=move |ev| tray.drag_over(ev)
+                    on:dragleave=move |_| tray.dropping.set(false)
+                    on:drop=move |ev| tray.drop(ev)
+                >
+                    <crate::attach::AttachButton tray=tray />
                     <textarea
                         node_ref=input_ref
                         rows="1"
+                        on:paste=move |ev| tray.paste(ev)
                         placeholder=move || {
                             let name = helper_name().unwrap_or_else(|| "your helper".into());
                             if busy.get() { format!("Message {name}\u{2026} they'll answer as they work") } else { format!("Message {name}\u{2026}") }
@@ -955,7 +999,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                     ></textarea>
                     <button
                         class="send"
-                        disabled=move || draft.with(|d| d.trim().is_empty()) || selected.get().is_none()
+                        disabled=move || (draft.with(|d| d.trim().is_empty()) && tray.is_empty()) || selected.get().is_none()
                         on:click=move |_| send(draft.get_untracked())
                         aria-label="Send"
                     >

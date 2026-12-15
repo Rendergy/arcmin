@@ -3,6 +3,8 @@ mod images;
 mod kepler;
 mod mockups;
 mod painter;
+mod pictures;
+mod copies;
 mod profiles;
 mod projects;
 mod settings;
@@ -21,8 +23,21 @@ use tauri_plugin_opener::OpenerExt;
 // ---------- Kepler ----------
 
 #[tauri::command]
-fn kepler_send(app: AppHandle, kepler: State<'_, Kepler>, text: String) -> Result<(), String> {
-    kepler.send(&app, &text)
+async fn kepler_send(app: AppHandle, text: String, pictures: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    use tauri::Manager;
+    // Shrinking big pictures takes a moment: off the main thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        let pictures = pictures::prepare(&app, &pictures.unwrap_or_default())?;
+        app.state::<Kepler>().send(&app, pictures.content(&text))?;
+        Ok(pictures.paths)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn kepler_answer(app: AppHandle, kepler: State<'_, Kepler>, request: String, allow: bool, always: bool) -> Result<(), String> {
+    kepler.answer(&app, &request, allow, always)
 }
 
 #[tauri::command]
@@ -205,9 +220,10 @@ fn helper_chat(app: AppHandle, helpers: State<'_, Helpers>, project: String, hel
 }
 
 #[tauri::command]
-async fn helper_send(app: AppHandle, project: String, helper: String, text: String) -> Result<(), String> {
+async fn helper_send(app: AppHandle, project: String, helper: String, text: String, pictures: Option<Vec<String>>) -> Result<(), String> {
     use tauri::Manager;
-    tauri::async_runtime::spawn_blocking(move || app.state::<Helpers>().send(&app, &project, &helper, &text))
+    let pictures = pictures.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || app.state::<Helpers>().send(&app, &project, &helper, &text, &pictures))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -429,6 +445,7 @@ pub fn run() {
         .manage(mockups::Mockups::default())
         .invoke_handler(tauri::generate_handler![
             kepler_send,
+            kepler_answer,
             kepler_stop,
             usage_now,
             auth_state,

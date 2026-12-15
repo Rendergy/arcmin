@@ -29,7 +29,7 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/shots/**", "$APPDATA/profiles/*/images/**", "$APPDATA/profiles/*/projects/*/mockups/**"]
+        "scope": ["$APPDATA/shots/**", "$APPDATA/profiles/*/images/**", "$APPDATA/profiles/*/projects/*/mockups/**", "$APPDATA/profiles/*/pictures/**"]
       }
     }
   },

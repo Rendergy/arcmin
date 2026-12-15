@@ -19,6 +19,8 @@ enum Incoming {
     Done { is_error: bool, text: Option<String> },
     Error { text: String },
     Created { project: crate::board::Project },
+    Ask { request: String, label: String, detail: Option<String>, can_always: bool },
+    Answered { request: String, text: String },
     Exit,
 }
 
@@ -30,6 +32,8 @@ enum Who {
     Problem,
     /// A project Kepler set up; the text is its name.
     Created,
+    /// Kepler asks the user's OK; the target is the question's id.
+    Ask,
 }
 
 /// One row of the conversation. Text is a signal so a reply can grow while it is written.
@@ -41,11 +45,25 @@ struct Item {
     live: RwSignal<bool>,
     /// For a project Kepler set up: its id.
     target: StoredValue<String>,
+    /// Pictures the user sent with a message.
+    pictures: StoredValue<Vec<String>>,
+    /// For a question: what Kepler wants to do, whether "always allow" is offered, and the answer.
+    detail: StoredValue<Option<String>>,
+    can_always: StoredValue<bool>,
+    answer: RwSignal<Option<String>>,
+}
+
+#[derive(Serialize)]
+struct AnswerArgs {
+    request: String,
+    allow: bool,
+    always: bool,
 }
 
 #[derive(Serialize)]
 struct SendArgs<'a> {
     text: &'a str,
+    pictures: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -65,6 +83,8 @@ pub fn DashboardManager() -> impl IntoView {
     let items = RwSignal::new(Vec::<Item>::new());
     let busy = RwSignal::new(false);
     let draft = RwSignal::new(String::new());
+    // Pictures waiting to go with the next message.
+    let tray = crate::attach::Tray::new();
     let next_id = StoredValue::new(0usize);
     let list_ref = NodeRef::<html::Div>::new();
     let input_ref = NodeRef::<html::Textarea>::new();
@@ -75,8 +95,20 @@ pub fn DashboardManager() -> impl IntoView {
     let push_for = move |who: Who, text: String, live: bool, target: String| {
         let id = next_id.get_value();
         next_id.set_value(id + 1);
-        let (text, live, target) = owner.with_value(|o| o.with(|| (RwSignal::new(text), RwSignal::new(live), StoredValue::new(target))));
-        items.update(|v| v.push(Item { id, who, text, live, target }));
+        let (text, live, target, pictures, detail, can_always, answer) = owner.with_value(|o| {
+            o.with(|| {
+                (
+                    RwSignal::new(text),
+                    RwSignal::new(live),
+                    StoredValue::new(target),
+                    StoredValue::new(Vec::new()),
+                    StoredValue::new(None),
+                    StoredValue::new(false),
+                    RwSignal::new(None),
+                )
+            })
+        });
+        items.update(|v| v.push(Item { id, who, text, live, target, pictures, detail, can_always, answer }));
     };
     let push = move |who: Who, text: String, live: bool| push_for(who, text, live, String::new());
     let nav = use_context::<crate::Nav>();
@@ -130,9 +162,28 @@ pub fn DashboardManager() -> impl IntoView {
                 settle();
                 push_for(Who::Created, project.name, false, project.id);
             }
+            Incoming::Ask { request, label, detail, can_always } => {
+                settle();
+                push_for(Who::Ask, label, false, request);
+                if let Some(last) = items.with_untracked(|v| v.last().copied()) {
+                    last.detail.set_value(detail);
+                    last.can_always.set_value(can_always);
+                }
+            }
+            Incoming::Answered { request, text } => {
+                if let Some(item) = items.with_untracked(|v| v.iter().rev().find(|i| i.who == Who::Ask && i.target.get_value() == request).copied()) {
+                    item.answer.set(Some(text));
+                }
+            }
             Incoming::Exit => {
                 settle();
                 busy.set(false);
+                // Questions left open can't be answered any more.
+                items.with_untracked(|v| {
+                    for i in v.iter().filter(|i| i.who == Who::Ask && i.answer.get_untracked().is_none()) {
+                        i.answer.set(Some("Not answered".into()));
+                    }
+                });
             }
     });
 
@@ -151,14 +202,19 @@ pub fn DashboardManager() -> impl IntoView {
 
     let send = move |text: String| {
         let text = text.trim().to_string();
-        if text.is_empty() || busy.get_untracked() {
+        // Kepler reads messages sent while he works, like helpers do.
+        if text.is_empty() && tray.is_empty() {
             return;
         }
+        let pictures = tray.take();
         push(Who::You, text.clone(), false);
+        if let Some(last) = items.with_untracked(|v| v.last().copied()) {
+            last.pictures.set_value(pictures.clone());
+        }
         draft.set(String::new());
         busy.set(true);
         leptos::task::spawn_local(async move {
-            if let Err(e) = tauri::call::<_, ()>("kepler_send", &SendArgs { text: &text }).await {
+            if let Err(e) = tauri::call::<_, Vec<String>>("kepler_send", &SendArgs { text: &text, pictures }).await {
                 busy.set(false);
                 push(Who::Problem, e, false);
             }
@@ -248,7 +304,13 @@ pub fn DashboardManager() -> impl IntoView {
                     </Show>
                     <For each=move || items.get() key=|item| item.id let:item>
                         {move || match item.who {
-                            Who::You => view! { <div class="bubble you">{move || item.text.get()}</div> }.into_any(),
+                            Who::You => view! {
+                                <div class="bubble you">
+                                    <crate::attach::SentPictures urls=item.pictures.get_value() />
+                                    {move || item.text.get()}
+                                </div>
+                            }
+                            .into_any(),
                             Who::Kepler => {
                                 let active = Signal::derive(move || {
                                     !busy.get() && items.with(|v| v.last().map(|l| l.id)) == Some(item.id)
@@ -288,6 +350,36 @@ pub fn DashboardManager() -> impl IntoView {
                             }
                             .into_any(),
                             Who::Problem => view! { <div class="bubble problem">{move || item.text.get()}</div> }.into_any(),
+                            Who::Ask => {
+                                let reply = move |allow: bool, always: bool| {
+                                    let request = item.target.get_value();
+                                    leptos::task::spawn_local(async move {
+                                        if let Err(e) = tauri::call::<_, ()>("kepler_answer", &AnswerArgs { request, allow, always }).await {
+                                            item.answer.set(Some(e));
+                                        }
+                                    });
+                                };
+                                view! {
+                                    <div class="ask-card" class:done=move || item.answer.get().is_some()>
+                                        <p class="ask-label"><span class="ask-icon"></span>{move || item.text.get()}</p>
+                                        {item.detail.get_value().map(|d| view! { <pre class="ask-detail">{d}</pre> })}
+                                        {move || match item.answer.get() {
+                                            Some(a) => view! { <p class="ask-answer">{a}</p> }.into_any(),
+                                            None => view! {
+                                                <div class="ask-buttons">
+                                                    <button class="primary small" on:click=move |_| reply(true, false)>"Allow"</button>
+                                                    {item.can_always.get_value().then(|| view! {
+                                                        <button class="ghost-button" on:click=move |_| reply(true, true)>"Always allow"</button>
+                                                    })}
+                                                    <button class="ghost-button no" on:click=move |_| reply(false, false)>"No"</button>
+                                                </div>
+                                            }
+                                            .into_any(),
+                                        }}
+                                    </div>
+                                }
+                                .into_any()
+                            }
                             Who::Created => view! {
                                 <div class="created-card">
                                     <span class="created-star"></span>
@@ -319,10 +411,19 @@ pub fn DashboardManager() -> impl IntoView {
                     </Show>
                 </div>
 
-                <div class="composer">
+                <crate::attach::TrayView tray=tray />
+                <div
+                    class="composer"
+                    class:dropping=move || tray.dropping.get()
+                    on:dragover=move |ev| tray.drag_over(ev)
+                    on:dragleave=move |_| tray.dropping.set(false)
+                    on:drop=move |ev| tray.drop(ev)
+                >
+                    <crate::attach::AttachButton tray=tray />
                     <textarea
                         node_ref=input_ref
                         rows="1"
+                        on:paste=move |ev| tray.paste(ev)
                         placeholder="Ask Kepler anything\u{2026}"
                         prop:value=move || draft.get()
                         on:input:target=move |ev| draft.set(ev.target().value())
@@ -330,7 +431,7 @@ pub fn DashboardManager() -> impl IntoView {
                     ></textarea>
                     <button
                         class="send"
-                        disabled=move || busy.get() || draft.with(|d| d.trim().is_empty())
+                        disabled=move || draft.with(|d| d.trim().is_empty()) && tray.is_empty()
                         on:click=move |_| send(draft.get_untracked())
                         aria-label="Send"
                     >

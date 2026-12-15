@@ -21,8 +21,13 @@ use crate::profiles::{self, Profiles};
 const PERSONA: &str = "You are Kepler, the guide in the Dashboard Manager inside Arcmin. Arcmin is a \
 desktop app where teams of AI helpers build software projects, and each project is shown as a \
 solar system that grows while they work. Your job here is only to plan new projects, answer \
-questions, help the user set things up, and diagnose problems in their other projects. You do \
-not build projects yourself: building happens inside each project, by its helpers. Many people \
+questions, help the user set things up, and diagnose problems in their other projects. Projects are \
+built inside Arcmin by their helpers, so a new project always starts with planning here (below). \
+Anything else the user asks, you do yourself: you work from their home folder and can read and \
+change files, run commands, use Roblox Studio (Roblox_Studio tools) to look at and edit an open \
+place, and open pages in their Chrome (claude-in-chrome tools) to check websites. Arcmin asks the \
+user before you change anything, so just go ahead and do the task. In Chrome, use only tabs you \
+open, and never sign in, buy, post or send anything there. Many people \
 who use Arcmin are visual thinkers and not programmers, so use plain words, keep paragraphs \
 short, and offer clear choices they can pick from. Call what the user is making a project (a game, a website, \
 an app), never a \"thing\" or other vague words. Introduce yourself as Kepler. If someone asks \
@@ -69,6 +74,8 @@ struct Inner {
     creating: std::collections::HashMap<String, Value>,
     /// The conversation so far, so a restarted Kepler remembers it.
     session: Option<String>,
+    /// Questions waiting for the user: request id -> (the tool's input, its "always allow" rules).
+    pending: std::collections::HashMap<String, (Value, Value)>,
 }
 
 /// One thing for the screen to show, sent as the `kepler` event.
@@ -84,6 +91,10 @@ pub enum Out {
     Error { text: String },
     /// A project Kepler just set up.
     Created { project: crate::projects::Project },
+    /// Kepler wants to do something that needs the user's OK.
+    Ask { request: String, label: String, detail: Option<String>, can_always: bool },
+    /// The user answered a question.
+    Answered { request: String, text: String },
     Exit,
 }
 
@@ -102,7 +113,7 @@ pub struct Usage {
 
 impl Kepler {
     /// Send one message to Kepler, starting (or restarting) it first if needed.
-    pub fn send(&self, app: &AppHandle, text: &str) -> Result<(), String> {
+    pub fn send(&self, app: &AppHandle, content: serde_json::Value) -> Result<(), String> {
         let mut inner = self.inner.lock().map_err(|_| "Kepler is busy".to_string())?;
         let alive = match inner.child.as_mut() {
             Some(child) => matches!(child.try_wait(), Ok(None)),
@@ -111,7 +122,7 @@ impl Kepler {
         if !alive {
             start(app, &mut inner)?;
         }
-        let line = json!({ "type": "user", "message": { "role": "user", "content": text } });
+        let line = json!({ "type": "user", "message": { "role": "user", "content": content } });
         let stdin = inner.stdin.as_mut().ok_or("Kepler isn't running")?;
         writeln!(stdin, "{line}")
             .and_then(|_| stdin.flush())
@@ -134,6 +145,31 @@ impl Kepler {
         if let Ok(mut inner) = self.inner.lock() {
             inner.session = None;
         }
+    }
+
+    /// The user's answer to one of Kepler's questions: allow once, always allow, or no.
+    pub fn answer(&self, app: &AppHandle, request: &str, allow: bool, always: bool) -> Result<(), String> {
+        let mut inner = self.inner.lock().map_err(|_| "Kepler is busy".to_string())?;
+        let (input, suggestions) = inner.pending.remove(request).ok_or("That question was already answered.")?;
+        let response = if allow {
+            let mut r = json!({ "behavior": "allow", "updatedInput": input });
+            if always {
+                r["updatedPermissions"] = suggestions;
+            }
+            r
+        } else {
+            json!({ "behavior": "deny", "message": "The user said no to this. Ask them what they would like instead." })
+        };
+        let line = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request, "response": response } });
+        let stdin = inner.stdin.as_mut().ok_or("Kepler has stopped. Send a message to start again.")?;
+        writeln!(stdin, "{line}").and_then(|_| stdin.flush()).map_err(|e| format!("Couldn't reach Kepler: {e}"))?;
+        let text = match (allow, always) {
+            (true, true) => "You always allow this",
+            (true, false) => "You allowed it",
+            (false, _) => "You said no",
+        };
+        let _ = app.emit("kepler", Out::Answered { request: request.into(), text: text.into() });
+        Ok(())
     }
 
     fn set_session(&self, id: String) {
@@ -186,27 +222,31 @@ fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     // Kepler's one tool: setting up a project, served by Arcmin itself.
     let projects_file = profiles::profile_dir(app, &profile.id)?.join("projects.json");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let config = json!({ "mcpServers": { "arcmin": {
+    let mut config = json!({ "mcpServers": { "arcmin": {
         "type": "stdio",
         "command": exe.to_string_lossy(),
         "args": ["--kepler-tools", projects_file.to_string_lossy()],
     } } });
+    if let Some(studio) = crate::starchart::roblox_studio_connector() {
+        config["mcpServers"]["Roblox_Studio"] = studio;
+    }
     let config_file = dir.join("arcmin-tools.json");
     std::fs::write(&config_file, config.to_string()).map_err(|e| e.to_string())?;
 
     let mut cmd = claude_command(app)?;
-    // Kepler only reads and researches: anything that changes files is turned off, and anything
-    // else that would need an OK is declined automatically. (Plan mode would also block setting up a
-    // project, so Kepler runs in the normal mode with these limits instead.)
-    cmd.args(["--permission-mode", "default", "--append-system-prompt", PERSONA]);
-    cmd.args(["--disallowedTools", "AskUserQuestion", "Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell"]);
+    // Kepler can do any task outside a project, from the user's home folder. Reading and looking
+    // things up need no OK; anything that changes something asks the user in Arcmin first.
+    cmd.args(["--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
+    cmd.args(["--append-system-prompt", PERSONA, "--chrome"]);
+    cmd.args(["--disallowedTools", "AskUserQuestion"]);
     cmd.args(["--allowedTools", "mcp__arcmin", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "--mcp-config"]);
     cmd.arg(&config_file);
     crate::settings::get(app).claude_args(&mut cmd, true);
     if let Some(session) = &inner.session {
         cmd.args(["--resume", session]);
     }
-    cmd.current_dir(&dir);
+    // Kepler works from the user's home folder, like Claude Code in a terminal.
+    cmd.current_dir(app.path().home_dir().unwrap_or(dir));
     let mut child = cmd.spawn().map_err(start_problem)?;
 
     let stdout = child.stdout.take().ok_or("no output from Claude Code")?;
@@ -303,7 +343,22 @@ fn handle(app: &AppHandle, event: &Value) {
             }
         }
         "rate_limit_event" => record_usage(app, event),
+        "control_request" if event["request"]["subtype"] == "can_use_tool" => {
+            let Some(request) = event["request_id"].as_str().map(str::to_string) else { return };
+            let req = &event["request"];
+            let tool = req["tool_name"].as_str().unwrap_or("a tool");
+            let (label, detail) = crate::helpers::ask_label("Kepler", tool, &req["input"]);
+            let suggestions = req["permission_suggestions"].clone();
+            let can_always = suggestions.as_array().is_some_and(|a| !a.is_empty());
+            if let Ok(mut inner) = app.state::<Kepler>().inner.lock() {
+                inner.pending.insert(request.clone(), (req["input"].clone(), suggestions));
+            }
+            emit(Out::Ask { request, label, detail, can_always });
+        }
         "result" => {
+            if let Ok(mut inner) = app.state::<Kepler>().inner.lock() {
+                inner.pending.clear();
+            }
             refresh_usage(app);
             let is_error = event["is_error"].as_bool().unwrap_or(false);
             let text = if is_error { event["result"].as_str().map(str::to_string) } else { None };
