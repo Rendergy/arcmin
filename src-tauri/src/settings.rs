@@ -24,6 +24,8 @@ pub struct Settings {
     pub kepler_effort: String,
     /// How much a new project's helpers may do without asking.
     pub default_trust: Trust,
+    /// How much Kepler may do without asking.
+    pub kepler_trust: Trust,
     /// Whether new projects start with idea rockets turned on.
     pub suggestions: bool,
     /// Let Kepler and helpers use the add-ons (MCP connectors) set up in the user's own Claude.
@@ -52,7 +54,8 @@ impl Default for Settings {
             helper_effort: "default".into(),
             kepler_model: "default".into(),
             kepler_effort: "default".into(),
-            default_trust: Trust::Ask,
+            default_trust: Trust::Auto,
+            kepler_trust: Trust::Auto,
             suggestions: true,
             own_connectors: true,
             motion: "full".into(),

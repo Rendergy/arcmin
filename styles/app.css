@@ -4063,3 +4063,11 @@ button.gallery-item:hover {
   font-size: 13px;
   color: var(--ink-soft);
 }
+
+.kepler-head .trust {
+  margin-left: auto;
+}
+
+.kepler-head .trust ~ .ghost-button {
+  margin-left: 0;
+}

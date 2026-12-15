@@ -24,6 +24,8 @@ pub struct Settings {
     #[serde(default)]
     pub projects_folder_shown: String,
     #[serde(default)]
+    pub kepler_trust: String,
+    #[serde(default)]
     pub output_style: String,
     #[serde(default)]
     pub fast: bool,

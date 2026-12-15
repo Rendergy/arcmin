@@ -47,6 +47,16 @@ fn kepler_reset(app: AppHandle, kepler: State<'_, Kepler>) {
     kepler.fresh(&app);
 }
 
+/// How much Kepler may do without asking: saved, and applied right away.
+#[tauri::command]
+fn kepler_trust(app: AppHandle, kepler: State<'_, Kepler>, trust: Trust) -> Result<(), String> {
+    let mut s = settings::get(&app);
+    s.kepler_trust = trust;
+    settings::set(&app, s)?;
+    kepler.set_mode(trust.mode());
+    Ok(())
+}
+
 /// Kepler's saved chat, to show after a restart.
 #[tauri::command]
 fn kepler_chat(app: AppHandle) -> Vec<kepler::Entry> {
@@ -491,6 +501,7 @@ pub fn run() {
             kepler_answer,
             kepler_reset,
             kepler_chat,
+            kepler_trust,
             helper_job,
             settings_add_folder,
             kepler_stop,

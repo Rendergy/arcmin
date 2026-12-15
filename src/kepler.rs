@@ -25,6 +25,18 @@ enum Incoming {
     Exit,
 }
 
+/// How much Kepler may do without asking: (key, name, what it means).
+const TRUST: [(&str, &str, &str); 3] = [
+    ("ask", "Ask me first", "Kepler asks before changing files or running commands"),
+    ("edits", "Edit freely", "Kepler changes files freely and asks before running commands"),
+    ("auto", "Auto", "Claude decides what's safe and only asks about risky steps"),
+];
+
+#[derive(Serialize)]
+struct TrustArgs {
+    trust: String,
+}
+
 /// One line of Kepler's saved chat.
 #[derive(Deserialize, Clone)]
 struct Saved {
@@ -127,6 +139,23 @@ pub fn DashboardManager() -> impl IntoView {
         items.update(|v| v.push(Item { id, who, text, live, target, pictures, detail, can_always, answer }));
     };
     let push = move |who: Who, text: String, live: bool| push_for(who, text, live, String::new());
+
+    // How much Kepler may do without asking.
+    let trust = RwSignal::new(String::new());
+    leptos::task::spawn_local(async move {
+        if let Ok(s) = tauri::call::<_, crate::settings::Settings>("settings_get", &()).await {
+            trust.set(s.kepler_trust);
+        }
+    });
+    let set_trust = move |key: &'static str| {
+        let before = trust.get_untracked();
+        trust.set(key.to_string());
+        leptos::task::spawn_local(async move {
+            if tauri::call::<_, ()>("kepler_trust", &TrustArgs { trust: key.to_string() }).await.is_err() {
+                trust.set(before);
+            }
+        });
+    };
 
     // The chat so far, saved by Arcmin, so it's still here after a restart.
     leptos::task::spawn_local(async move {
@@ -335,6 +364,25 @@ pub fn DashboardManager() -> impl IntoView {
                     <div class="kepler-title">
                         <h1>"Kepler"</h1>
                         <p>"Dashboard Manager"</p>
+                    </div>
+                    <div class="trust" role="radiogroup" aria-label="How much Kepler may do without asking">
+                        {TRUST
+                            .iter()
+                            .map(|&(key, label, detail)| {
+                                view! {
+                                    <button
+                                        class="trust-option"
+                                        role="radio"
+                                        aria-checked=move || (trust.get() == key).to_string()
+                                        class:on=move || trust.get() == key
+                                        title=detail
+                                        on:click=move |_| set_trust(key)
+                                    >
+                                        {label}
+                                    </button>
+                                }
+                            })
+                            .collect_view()}
                     </div>
                     <Show when=move || busy.get()>
                         <button class="ghost-button" on:click=stop>"Stop"</button>

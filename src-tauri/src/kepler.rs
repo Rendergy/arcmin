@@ -271,6 +271,16 @@ impl Kepler {
         }
     }
 
+    /// Change how much Kepler may do without asking, right away if he's running.
+    pub fn set_mode(&self, mode: &str) {
+        let Ok(mut inner) = self.inner.lock() else { return };
+        if let Some(stdin) = inner.stdin.as_mut() {
+            let id = format!("mode{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+            let line = json!({ "type": "control_request", "request_id": id, "request": { "subtype": "set_permission_mode", "mode": mode } });
+            let _ = writeln!(stdin, "{line}").and_then(|_| stdin.flush());
+        }
+    }
+
     /// Kepler forgets the conversation so far (the chat stays on screen, with a note).
     pub fn fresh(&self, app: &AppHandle) {
         self.reset();
@@ -352,7 +362,8 @@ fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     let mut cmd = claude_command(app)?;
     // Kepler can do any task outside a project, from the user's home folder. Reading and looking
     // things up need no OK; anything that changes something asks the user in Arcmin first.
-    cmd.args(["--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
+    let trust = crate::settings::get(app).kepler_trust;
+    cmd.args(["--permission-mode", trust.mode(), "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
     let settings = crate::settings::get(app);
     let notes = settings.notes_prompt();
     // A new conversation gets the notes in its instructions; a picked-up one hears about changes.
