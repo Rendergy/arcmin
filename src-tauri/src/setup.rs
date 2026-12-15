@@ -127,6 +127,8 @@ pub fn start(app: &AppHandle) {
 fn claude_installer() -> Command {
     if cfg!(windows) {
         let mut cmd = Command::new("powershell.exe");
+        // Opened from a newer PowerShell, Arcmin inherits its module folders, which break this one.
+        cmd.env_remove("PSModulePath");
         cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]).arg(
             "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; \
              irm https://claude.ai/install.ps1 | iex",

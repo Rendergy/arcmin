@@ -349,6 +349,11 @@ pub(crate) fn ask_label(name: &str, tool: &str, input: &Value) -> (String, Optio
 }
 
 impl Helpers {
+    /// How many helpers are in the middle of something.
+    pub fn working(&self) -> usize {
+        self.runs.lock().map(|runs| runs.values().filter(|run| run.busy).count()).unwrap_or(0)
+    }
+
     pub fn list(&self, app: &AppHandle, project: &str) -> Result<Vec<HelperView>, String> {
         let list = {
             let _g = self.files.lock().map_err(|_| "busy")?;

@@ -12,6 +12,7 @@ mod sky;
 mod system;
 mod tauri;
 mod usage;
+mod updates;
 mod welcome;
 
 use leptos::prelude::*;
@@ -96,6 +97,16 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
     let page = RwSignal::new(Page::DashboardManager);
     provide_context(Nav { page, kepler_ask: RwSignal::new(None), open_project: RwSignal::new(None) });
     let menu_open = RwSignal::new(false);
+    // A click anywhere else closes the profile menu.
+    let outside = window_event_listener(leptos::ev::pointerdown, move |ev| {
+        use wasm_bindgen::JsCast;
+        let inside = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).is_some_and(|el| el.closest(".me").ok().flatten().is_some());
+        if !inside {
+            menu_open.set(false);
+        }
+    });
+    on_cleanup(move || outside.remove());
+    let updates = updates::Updates::watch();
     settings::load_motion();
     pace::follow();
     let settings_profile = profile.clone();
@@ -128,6 +139,7 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
                         .collect_view()}
                 </div>
                 <div class="top-spacer"></div>
+                <updates::UpdateButton updates=updates />
                 <div class="me">
                     <button class="me-button" on:click=move |_| menu_open.update(|o| *o = !*o)>
                         <span class="avatar small">{profile.initials()}</span>
@@ -158,6 +170,7 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
                 }}
             </main>
             <usage::UsageBars />
+            <updates::UpdatePrompt updates=updates />
         </div>
     }
 }

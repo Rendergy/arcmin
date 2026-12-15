@@ -146,6 +146,12 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
     let saved = RwSignal::new(0u32);
     let problem = RwSignal::new(None::<String>);
     let studio = RwSignal::new(None::<images::Status>);
+    let version = RwSignal::new(String::new());
+    leptos::task::spawn_local(async move {
+        if let Ok(v) = tauri::call::<_, String>("app_version", &()).await {
+            version.try_set(v);
+        }
+    });
     let confirm_remove = RwSignal::new(false);
 
     leptos::task::spawn_local(async move {
@@ -422,7 +428,7 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                         <div class="setting-options">
                             <button class="setting-option" on:click=move |_| on_sign_out.run(())>"Sign out"</button>
                         </div>
-                        <p class="settings-about">"Arcmin 0.1.0 · open source under the MIT license"</p>
+                        <p class="settings-about">"Arcmin " {move || version.get()} " · open source under the MIT license"</p>
                     </div>
                 </div>
             </Show>

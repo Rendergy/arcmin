@@ -10,6 +10,7 @@ mod projects;
 mod settings;
 mod setup;
 mod starchart;
+mod updates;
 
 use helpers::{Chat, Helper, HelperView, Helpers};
 use images::{Images, Picture};
@@ -161,6 +162,28 @@ async fn setup_look(app: AppHandle) -> Result<setup::SetupState, String> {
 #[tauri::command]
 async fn setup_start(app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || setup::start(&app)).await.map_err(|e| e.to_string())
+}
+
+// ---------- Updates ----------
+
+#[tauri::command]
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<Option<updates::UpdateInfo>, String> {
+    updates::check(&app).await
+}
+
+#[tauri::command]
+fn update_helpers_working(app: AppHandle) -> usize {
+    updates::helpers_working(&app)
+}
+
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<(), String> {
+    updates::install(&app).await
 }
 
 // ---------- Projects ----------
@@ -518,6 +541,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
         .manage(Kepler::default())
         .manage(Profiles::default())
         .manage(setup::Setup::default())
@@ -548,6 +573,10 @@ pub fn run() {
             claude_sign_in,
             setup_look,
             setup_start,
+            app_version,
+            update_check,
+            update_helpers_working,
+            update_install,
             projects_list,
             project_create,
             project_rename,

@@ -33,6 +33,12 @@
       }
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIyRTY0MDkzQzMwM0Y5MjkKUldRcCtRUERrMERtSWgrcXNlSndZSTlpYm1FcStMSnczWnNHVDdyaGozcGR3ZzlQTEU2MU5xczAK",
+      "endpoints": ["https://github.com/Rendergy/arcmin/releases/latest/download/latest.json"]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
