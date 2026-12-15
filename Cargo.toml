@@ -14,7 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 console_error_panic_hook = "0.1"
-web-sys = { version = "0.3", features = ["Element", "HtmlElement", "HtmlDivElement", "HtmlTextAreaElement", "KeyboardEvent", "MouseEvent", "DragEvent", "DataTransfer", "Event", "EventTarget", "Window", "CssStyleDeclaration", "MediaQueryList", "SubmitEvent", "HtmlInputElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "CanvasGradient", "TextMetrics", "PointerEvent", "WheelEvent", "DomRect", "ClipboardEvent", "DataTransferItemList", "DataTransferItem", "File", "FileList", "FileReader", "Blob"] }
+web-sys = { version = "0.3", features = ["Element", "HtmlElement", "HtmlDivElement", "HtmlTextAreaElement", "KeyboardEvent", "MouseEvent", "DragEvent", "DataTransfer", "Event", "EventTarget", "Window", "Navigator", "CssStyleDeclaration", "MediaQueryList", "SubmitEvent", "HtmlInputElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "CanvasGradient", "TextMetrics", "PointerEvent", "WheelEvent", "DomRect", "ClipboardEvent", "DataTransferItemList", "DataTransferItem", "File", "FileList", "FileReader", "Blob"] }
 
 [workspace]
 members = ["src-tauri"]

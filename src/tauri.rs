@@ -19,6 +19,11 @@ pub fn available() -> bool {
     matches!(tauri, Ok(v) if !v.is_undefined())
 }
 
+/// Does Image Studio work on this computer? Its picture engine is only set up for Windows so far.
+pub fn has_image_studio() -> bool {
+    web_sys::window().and_then(|w| w.navigator().user_agent().ok()).is_some_and(|agent| agent.contains("Windows"))
+}
+
 /// Call a backend command. Errors come back as plain text.
 pub async fn call<A: Serialize, R: DeserializeOwned>(cmd: &str, args: &A) -> Result<R, String> {
     if !available() {

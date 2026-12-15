@@ -154,6 +154,9 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
         }
     });
     let load_studio = move || {
+        if !tauri::has_image_studio() {
+            return;
+        }
         leptos::task::spawn_local(async move {
             if let Ok(s) = tauri::call::<_, images::Status>("images_status", &()).await {
                 studio.set(Some(s));
@@ -384,7 +387,7 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                         />
                     </div>
                     <div class="settings-card glass">
-                        <h2>"Image Studio"</h2>
+                        {tauri::has_image_studio().then(|| view! { <h2>"Image Studio"</h2> })}
                         {move || studio.get().map(|st| {
                             let line = if st.ready {
                                 format!("Downloaded and ready · {:.1} GB on this computer", st.total / 1e9)

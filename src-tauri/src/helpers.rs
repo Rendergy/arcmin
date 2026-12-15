@@ -250,7 +250,7 @@ as a list, and don't add an \"Other\" answer: Arcmin always lets the user type t
 AskUserQuestion tool; use the choices block instead.
 
 {guide}{extra}",
-        guide = starchart::GUIDE
+        guide = starchart::guide()
     )
 }
 

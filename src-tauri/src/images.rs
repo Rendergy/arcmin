@@ -31,6 +31,9 @@ struct Part {
     sha256: &'static str,
 }
 
+/// The engine download is the Windows one, so other computers don't get Image Studio yet.
+pub const SUPPORTED: bool = cfg!(windows);
+
 const ENGINE_ZIP: &str = "engine.zip";
 const MODELS: &str = "https://huggingface.co/second-state/FLUX.1-schnell-GGUF/resolve/main/";
 
@@ -234,6 +237,9 @@ impl Images {
 
     /// Download whatever is missing, in the background. Progress arrives as `images` events.
     pub fn download(&self, app: &AppHandle) -> Result<(), String> {
+        if !SUPPORTED {
+            return Err("Image Studio doesn't work on this computer yet.".into());
+        }
         if self.downloading.swap(true, Ordering::SeqCst) {
             return Ok(());
         }

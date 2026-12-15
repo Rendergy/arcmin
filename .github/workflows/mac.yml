@@ -1,0 +1,73 @@
+# Builds Arcmin for Mac, opens it once and takes a picture, and tries the first-time setup on
+# computers that don't have Claude Code or Git yet. Start it by hand from the Actions tab.
+name: Mac build and setup test
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  TRUNK_VERSION: v0.22.2
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the build tools
+        run: |
+          rustup target add wasm32-unknown-unknown aarch64-apple-darwin x86_64-apple-darwin
+          mkdir -p "$HOME/tools"
+          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION/trunk-aarch64-apple-darwin.tar.gz" | tar -xz -C "$HOME/tools"
+          echo "$HOME/tools" >> "$GITHUB_PATH"
+      - name: Build one app for every Mac
+        run: npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg
+      - name: Check the app
+        run: |
+          cd target/universal-apple-darwin/release/bundle
+          lipo -archs macos/Arcmin.app/Contents/MacOS/*
+          codesign --verify --deep --strict --verbose=2 macos/Arcmin.app
+          ls -la dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Arcmin-mac
+          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+      - name: Open it and take a picture
+        run: |
+          open target/universal-apple-darwin/release/bundle/macos/Arcmin.app
+          sleep 20
+          pgrep -fl Arcmin.app
+          screencapture -x arcmin-on-mac.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: picture
+          path: arcmin-on-mac.png
+      - name: Run the tests
+        run: cargo test -p arcmin
+      - name: Really install Claude Code
+        run: cargo test -p arcmin really_installs_claude -- --ignored --nocapture
+
+  windows-setup:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the tests
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Set-Content dist/index.html '<html></html>'
+          cargo test -p arcmin --no-run
+      - name: Take Git off this computer
+        shell: pwsh
+        run: |
+          Start-Process "C:\Program Files\Git\unins000.exe" -ArgumentList '/VERYSILENT','/NORESTART' -Wait
+          Start-Sleep 15
+          Test-Path "C:\Program Files\Git\cmd\git.exe"
+          winget --version
+      - name: Really install Git and Claude Code
+        shell: pwsh
+        run: cargo test -p arcmin really_installs -- --ignored --nocapture --test-threads=1

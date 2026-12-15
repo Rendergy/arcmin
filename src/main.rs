@@ -110,6 +110,7 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
                 <div class="tabs">
                     {PAGES
                         .iter()
+                        .filter(|(p, _, _)| *p != Page::ImageStudio || tauri::has_image_studio())
                         .map(|&(p, label, ready)| {
                             view! {
                                 <button

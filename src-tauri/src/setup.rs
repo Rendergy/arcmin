@@ -224,6 +224,25 @@ fn usual_places() -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    /// Really installs both programs, so only the throwaway computers on GitHub run these.
+    #[test]
+    #[ignore]
+    fn really_installs_claude() {
+        widen_path();
+        assert!(!claude_works(), "Claude Code is already here, so this proves nothing");
+        assert!(claude_installer().status().unwrap().success());
+        assert!(claude_works());
+    }
+
+    #[test]
+    #[ignore]
+    fn really_installs_git() {
+        widen_path();
+        assert!(!copies::available(), "Git is already here, so this proves nothing");
+        assert!(git_installer().status().unwrap().success());
+        assert!(copies::available());
+    }
+
     #[test]
     fn working_stays_until_the_installer_ends() {
         assert_eq!(seen(Part::Working, true), Part::Working);

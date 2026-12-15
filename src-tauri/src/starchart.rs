@@ -494,7 +494,7 @@ pub(crate) fn roblox_studio_connector() -> Option<serde_json::Value> {
 }
 
 /// What the helpers are told about the Star Chart.
-pub const GUIDE: &str = "Arcmin draws this project as a solar system, and you help build it. You have Star Chart \
+const GUIDE: &str = "Arcmin draws this project as a solar system, and you help build it. You have Star Chart \
 tools (starchart):
 - star_chart shows the system: its star, its age, and every planet with who is building it.
 - claim_planet: each feature is a planet. Before you start building a new feature, look at the chart and \
@@ -523,6 +523,28 @@ build to match it. Skip mockups for small tweaks and for work nobody sees.
 - set_specialty: when the user tells you what to specialize in (\"I want you to focus on UI design\"), \
 record it with set_specialty, then work mostly in that area.
 Never mention these tools by name to the user; just talk about planets if it comes up.";
+
+/// The guide for this computer: without Image Studio there are no Design Mockups to offer.
+pub fn guide() -> String {
+    if crate::images::SUPPORTED { GUIDE.to_string() } else { without_mockups(GUIDE) }
+}
+
+fn without_mockups(guide: &str) -> String {
+    match (guide.find("- design_mockups:"), guide.find("- set_specialty:")) {
+        (Some(from), Some(to)) if from < to => format!("{}{}", &guide[..from], &guide[to..]),
+        _ => guide.to_string(),
+    }
+}
+
+fn helper_tools() -> Value {
+    let mut list = tools();
+    if !crate::images::SUPPORTED {
+        if let Some(list) = list.as_array_mut() {
+            list.retain(|tool| tool["name"] != "design_mockups");
+        }
+    }
+    list
+}
 
 // ---------- The tool server helpers talk to ----------
 
@@ -684,7 +706,7 @@ pub fn serve(args: &[String]) {
     let (Some(file), Some(helper)) = (args.first(), args.get(1)) else { return };
     let file = PathBuf::from(file);
     let helper = helper.clone();
-    serve_tools("starchart", tools(), move |name, input| call(&file, &helper, name, input));
+    serve_tools("starchart", helper_tools(), move |name, input| call(&file, &helper, name, input));
 }
 
 /// Run as Kepler's tool server: setting up new projects.
@@ -767,5 +789,17 @@ fn serve_tools(server: &str, tools: Value, call: impl Fn(&str, &Value) -> Result
         if writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).is_err() {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+
+    #[test]
+    fn mockups_leave_the_guide_cleanly() {
+        let guide = without_mockups(GUIDE);
+        assert!(!guide.contains("design_mockups") && !guide.contains("Design Mockups"));
+        assert!(guide.contains("- suggest:") && guide.contains("- set_specialty:"));
     }
 }
