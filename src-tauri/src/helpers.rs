@@ -92,7 +92,7 @@ pub enum Out {
     TextStart,
     Delta { text: String },
     Text { text: String },
-    Tool { label: String, detail: Option<String> },
+    Tool { label: String, detail: Option<String>, doing: String },
     Ask { request: String, label: String, detail: Option<String>, can_always: bool },
     Answered { request: String, text: String },
     Note { text: String },
@@ -100,6 +100,8 @@ pub enum Out {
     Problem { text: String },
     /// The helper's specialty changed.
     Specialty { text: String },
+    /// Arcmin sent the helper a message for the user (like their final mockup pick).
+    Started { note: String },
     Exit,
 }
 
@@ -188,6 +190,9 @@ is making a project, never a \"thing\". Introduce yourself as {name} the first t
 asks what powers you, say honestly that you run on Claude, made by Anthropic, through their own Claude \
 Code sign-in.
 
+The user may message you while you work. Answer them right away in a sentence or two, then carry on \
+with your work, unless they ask you to change course.
+
 When you need the user to decide something, ask one question at a time and let them answer with a \
 click: end that message with a choices block and nothing after it, like this:
 
@@ -241,11 +246,47 @@ fn describe(name: &str, input: &Value) -> (String, Option<String>) {
         ),
         "mcp__starchart__finish_planet" => ("Finishing their planet".into(), input["summary"].as_str().map(str::to_string)),
         "mcp__starchart__suggest" => ("Sending you an idea by rocket".into(), input["idea"].as_str().map(str::to_string)),
+        "mcp__starchart__design_mockups" => (
+            format!("Starting Design Mockups for {}", input["subject"].as_str().unwrap_or("the look")),
+            None,
+        ),
         "mcp__starchart__set_specialty" => (
             format!("Taking on {}", input["specialty"].as_str().unwrap_or("a specialty")),
             None,
         ),
         other => (format!("Using {}", other.trim_start_matches("mcp__").replace("__", ": ")), None),
+    }
+}
+
+/// What the helper is doing, in a few words, for beside the working dots.
+fn doing(name: &str, input: &Value) -> String {
+    let file = |key| file_name(input, key).unwrap_or("a file".into());
+    match name {
+        "Read" => format!("Reading {}", file("file_path")),
+        "Write" => format!("Writing {}", file("file_path")),
+        "Edit" | "MultiEdit" => format!("Editing {}", file("file_path")),
+        "NotebookEdit" => "Editing a notebook".into(),
+        "Bash" | "PowerShell" => input["description"]
+            .as_str()
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && d.split_whitespace().count() <= 5 && d.len() <= 40)
+            .map(str::to_string)
+            .unwrap_or_else(|| "Running a command".into()),
+        "Task" | "Agent" => "Sending out an assistant".into(),
+        "mcp__starchart__star_chart" => "Checking the Star Chart".into(),
+        "mcp__starchart__claim_planet" => "Claiming a planet".into(),
+        "mcp__starchart__finish_planet" => "Finishing their planet".into(),
+        "mcp__starchart__suggest" => "Sending you an idea".into(),
+        "mcp__starchart__design_mockups" => "Starting Design Mockups".into(),
+        "mcp__starchart__set_specialty" => "Taking on a specialty".into(),
+        other if other.starts_with("mcp__") => {
+            let server = other.trim_start_matches("mcp__").split("__").next().unwrap_or("a tool").replace('_', " ");
+            format!("Using {}", server.trim())
+        }
+        other => {
+            let (label, _) = describe(other, input);
+            if label.split_whitespace().count() <= 5 { label } else { "Working on it".into() }
+        }
     }
 }
 
@@ -403,6 +444,31 @@ impl Helpers {
         Ok(())
     }
 
+    /// Send a helper a message on the user's behalf (like their final mockup pick). The chat shows
+    /// `note` instead of the whole message.
+    pub fn send_from_arcmin(&self, app: &AppHandle, project: &str, helper: &str, text: &str, note: &str) -> Result<(), String> {
+        let alive = {
+            let mut runs = self.runs.lock().map_err(|_| "busy")?;
+            let alive = runs.get_mut(helper).is_some_and(|run| matches!(run.child.try_wait(), Ok(None)));
+            if !alive {
+                runs.remove(helper);
+            }
+            alive
+        };
+        if !alive {
+            self.start(app, project, helper)?;
+        }
+        self.append(app, project, helper, Entry { who: "note".into(), text: note.to_string(), detail: None, request: None });
+        self.write(helper, &json!({ "type": "user", "message": { "role": "user", "content": text } }))?;
+        if let Ok(mut runs) = self.runs.lock() {
+            if let Some(run) = runs.get_mut(helper) {
+                run.busy = true;
+            }
+        }
+        let _ = app.emit("helper", Event { project: project.to_string(), helper: helper.to_string(), out: Out::Started { note: note.to_string() } });
+        Ok(())
+    }
+
     fn start(&self, app: &AppHandle, project_id: &str, helper_id: &str) -> Result<(), String> {
         let project = app.state::<Projects>().get(app, project_id)?;
         let folder = project.folder.clone().ok_or("Pick a folder for this project first.")?;
@@ -525,7 +591,7 @@ impl Helpers {
                             }
                             let (label, detail) = describe(tool, &block["input"]);
                             save("tool", label.clone(), detail.clone(), None);
-                            emit(Out::Tool { label, detail });
+                            emit(Out::Tool { label, detail, doing: doing(tool, &block["input"]) });
                         }
                         _ => {}
                     }
@@ -558,6 +624,9 @@ impl Helpers {
                         Some((tool, input)) if tool == "set_specialty" => {
                             self.set_specialty(app, project, helper, input["specialty"].as_str().unwrap_or(""));
                         }
+                        Some((tool, input)) if tool == "design_mockups" => {
+                            app.state::<crate::mockups::Mockups>().start(app, project, helper, name, &input);
+                        }
                         Some((tool, input)) => app.state::<StarChart>().apply(app, project, helper, name, &tool, &input),
                         None => {}
                     }
@@ -579,6 +648,7 @@ impl Helpers {
                     .map(|k| usage[*k].as_u64().unwrap_or(0))
                     .sum();
                 app.state::<StarChart>().turn_done(app, project, helper, tokens, is_error);
+                kepler::refresh_usage(app);
                 let text = if is_error { event["result"].as_str().map(str::to_string) } else { None };
                 if let Some(t) = &text {
                     save("problem", t.clone(), None, None);

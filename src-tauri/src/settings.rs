@@ -32,6 +32,9 @@ pub struct Settings {
     pub motion: String,
     /// Where new project folders go. None means Documents/Arcmin Projects.
     pub projects_folder: Option<String>,
+    /// How long a chat gets before Claude condenses its history: "200k", "400k", "600k",
+    /// "800k" tokens, or "auto" for Claude Code's own choice.
+    pub compact_at: String,
 }
 
 impl Default for Settings {
@@ -46,12 +49,14 @@ impl Default for Settings {
             own_connectors: true,
             motion: "full".into(),
             projects_folder: None,
+            compact_at: "400k".into(),
         }
     }
 }
 
 const MODELS: [&str; 5] = ["default", "opus", "sonnet", "haiku", "fable"];
 const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
+const COMPACT: [(&str, &str); 5] = [("200k", "200000"), ("400k", "400000"), ("600k", "600000"), ("800k", "800000"), ("auto", "")];
 
 impl Settings {
     fn clean(mut self) -> Self {
@@ -64,6 +69,9 @@ impl Settings {
             if !allowed.contains(&value.as_str()) {
                 *value = "default".into();
             }
+        }
+        if !COMPACT.iter().any(|(k, _)| *k == self.compact_at) {
+            self.compact_at = "400k".into();
         }
         if self.motion != "less" {
             self.motion = "full".into();
@@ -83,6 +91,10 @@ impl Settings {
         }
         if !self.own_connectors {
             cmd.arg("--strict-mcp-config");
+        }
+        // Condense the chat's history once it reaches this many tokens.
+        if let Some((_, tokens)) = COMPACT.iter().find(|(k, _)| *k == self.compact_at).filter(|(_, t)| !t.is_empty()) {
+            cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", tokens);
         }
     }
 }

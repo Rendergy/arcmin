@@ -58,13 +58,14 @@ enum Out {
     TextStart,
     Delta { text: String },
     Text { text: String },
-    Tool { label: String, detail: Option<String> },
+    Tool { label: String, detail: Option<String>, doing: String },
     Ask { request: String, label: String, detail: Option<String>, can_always: bool },
     Answered { request: String, text: String },
     Note { text: String },
     Done { is_error: bool, text: Option<String> },
     Problem { text: String },
     Specialty { text: String },
+    Started { note: String },
     Exit,
 }
 
@@ -220,6 +221,22 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
     let items = RwSignal::new(Vec::<Item>::new());
     let busy = RwSignal::new(false);
     let draft = RwSignal::new(String::new());
+    // Design Mockups for this project, and the one open on its page.
+    let mockups = RwSignal::new(Vec::<crate::mockups::MockupSet>::new());
+    let mockup_open = RwSignal::new(None::<String>);
+    // What each working helper is up to, in a few words.
+    let doing = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    let set_doing = move |helper: &str, text: Option<&str>| {
+        doing.update(|m| match text {
+            Some(t) => {
+                m.insert(helper.to_string(), t.to_string());
+            }
+            None => {
+                m.remove(helper);
+            }
+        });
+    };
+    let nav = use_context::<crate::Nav>();
     let problem = RwSignal::new(None::<String>);
     let confirm_home = RwSignal::new(false);
     let next_id = StoredValue::new(0usize);
@@ -346,6 +363,21 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         }
     });
 
+    leptos::task::spawn_local(async move {
+        if let Ok(list) = tauri::call::<_, Vec<crate::mockups::MockupSet>>("mockups_list", &ProjectArgs { project: pid.get_value() }).await {
+            mockups.set(list);
+        }
+    });
+    tauri::listen_here::<crate::mockups::MockupChanged>("mockups", move |msg| {
+        if msg.project != pid.get_value() {
+            return;
+        }
+        mockups.update(|l| match l.iter_mut().find(|s| s.id == msg.set.id) {
+            Some(s) => *s = msg.set,
+            None => l.push(msg.set),
+        });
+    });
+
     tauri::listen_here::<Incoming>("helper", move |msg| {
         if msg.project != pid.get_value() {
             return;
@@ -361,16 +393,24 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                 Some(item) => item.text.update(|t| t.push_str(&text)),
                 None => push(Who::Helper, text, true, None, None, false, None),
             },
-            Out::Text { text } if here => match live_reply() {
-                Some(item) => {
-                    item.text.set(text);
-                    item.live.set(false);
+            Out::Text { text } => {
+                set_doing(&msg.helper, Some("Thinking it over"));
+                if here {
+                    match live_reply() {
+                        Some(item) => {
+                            item.text.set(text);
+                            item.live.set(false);
+                        }
+                        None => say(Who::Helper, text),
+                    }
                 }
-                None => say(Who::Helper, text),
-            },
-            Out::Tool { label, detail } if here => {
-                settle();
-                push(Who::Tool, label, false, detail, None, false, None);
+            }
+            Out::Tool { label, detail, doing: now } => {
+                set_doing(&msg.helper, Some(&now));
+                if here {
+                    settle();
+                    push(Who::Tool, label, false, detail, None, false, None);
+                }
             }
             Out::Ask { request, label, detail, can_always } => {
                 set_flags(&msg.helper, None, Some(true));
@@ -390,6 +430,14 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                 }
             }
             Out::Note { text } if here => say(Who::Note, text),
+            Out::Started { note } => {
+                set_flags(&msg.helper, Some(true), None);
+                set_doing(&msg.helper, Some("Thinking it over"));
+                if here {
+                    say(Who::Note, note);
+                    busy.set(true);
+                }
+            }
             Out::Specialty { text } => helpers.update(|l| {
                 if let Some(h) = l.iter_mut().find(|h| h.id == msg.helper) {
                     h.specialty = Some(text);
@@ -397,6 +445,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
             }),
             Out::Done { is_error, text } => {
                 set_flags(&msg.helper, Some(false), Some(false));
+                set_doing(&msg.helper, None);
                 if here {
                     settle();
                     busy.set(false);
@@ -414,6 +463,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
             }
             Out::Exit => {
                 set_flags(&msg.helper, Some(false), Some(false));
+                set_doing(&msg.helper, None);
                 if here {
                     settle();
                     busy.set(false);
@@ -454,6 +504,9 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         draft.set(String::new());
         busy.set(true);
         set_flags(&helper, Some(true), None);
+        if doing.with_untracked(|m| !m.contains_key(&helper)) {
+            set_doing(&helper, Some("Thinking it over"));
+        }
         leptos::task::spawn_local(async move {
             if let Err(e) = tauri::call::<_, ()>("helper_send", &SendArgs { project: pid.get_value(), helper: helper.clone(), text }).await {
                 busy.set(false);
@@ -672,15 +725,33 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                                     </span>
                                     <span class="crew-text">
                                         <span class="crew-name">{h.name.clone()}</span>
-                                        <span class="crew-status" class:waiting=h.waiting>
-                                            {if h.waiting {
-                                                "Needs your OK".to_string()
-                                            } else if h.working {
-                                                "Working\u{2026}".to_string()
-                                            } else {
-                                                h.specialty.clone().unwrap_or_else(|| "Ready".into())
-                                            }}
-                                        </span>
+                                        {
+                                            let hid = h.id.clone();
+                                            let picking = move || mockups.with(|l| l.iter().any(|s| s.helper == hid && s.state == "picking"));
+                                            let picking2 = picking.clone();
+                                            let picking3 = picking.clone();
+                                            let hid2 = h.id.clone();
+                                            let (waiting, working, specialty) = (h.waiting, h.working, h.specialty.clone());
+                                            view! {
+                                                <span
+                                                    class="crew-status"
+                                                    class:waiting=waiting
+                                                    class:mockups=move || !waiting && picking2()
+                                                    class:busy=move || !waiting && !picking3() && working
+                                                >
+                                                    <span class="status-dot" aria-hidden="true"></span>
+                                                    <span class="status-text">{move || if waiting {
+                                                        "Needs your OK".to_string()
+                                                    } else if picking() {
+                                                        "Mockups ready to pick".to_string()
+                                                    } else if working {
+                                                        doing.with(|m| m.get(&hid2).cloned()).unwrap_or_else(|| "Working\u{2026}".to_string())
+                                                    } else {
+                                                        specialty.clone().unwrap_or_else(|| "Ready".into())
+                                                    }}</span>
+                                                </span>
+                                            }
+                                        }
                                     </span>
                                 </button>
                             }
@@ -822,19 +893,62 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                         }
                     </For>
                     <Show when=thinking>
-                        <div class="thinking" aria-label="Working">
-                            <span></span>
-                            <span></span>
-                            <span></span>
+                        <div class="thinking-row">
+                            <div class="thinking" aria-hidden="true">
+                                <span></span>
+                                <span></span>
+                                <span></span>
+                            </div>
+                            {move || {
+                                let text = selected
+                                    .get()
+                                    .and_then(|h| doing.with(|m| m.get(&h).cloned()))
+                                    .unwrap_or_else(|| "Working on it".into());
+                                view! { <span class="thinking-text" role="status">{text}</span> }
+                            }}
                         </div>
                     </Show>
                 </div>
 
+                {move || {
+                    let helper = selected.get()?;
+                    let list = mockups.with(|l| {
+                        let mine: Vec<_> = l.iter().filter(|s| s.helper == helper).cloned().collect();
+                        let latest = mine.iter().map(|s| s.created).max();
+                        mine.into_iter().filter(|s| s.open() || Some(s.created) == latest).collect::<Vec<_>>()
+                    });
+                    (!list.is_empty()).then(|| view! {
+                        <div class="mockup-cards">
+                            {list
+                                .into_iter()
+                                .map(|first| {
+                                    let id = first.id.clone();
+                                    let set = Signal::derive(move || mockups.with(|l| l.iter().find(|s| s.id == id).cloned()).unwrap_or_else(|| first.clone()));
+                                    view! {
+                                        <crate::mockups::MockupCard
+                                            set=set
+                                            project=pid.get_value()
+                                            on_open=Callback::new(move |id: String| mockup_open.set(Some(id)))
+                                            on_setup=Callback::new(move |_: ()| {
+                                                if let Some(nav) = nav {
+                                                    nav.page.set(crate::Page::ImageStudio);
+                                                }
+                                            })
+                                        />
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                    })
+                }}
                 <div class="composer">
                     <textarea
                         node_ref=input_ref
                         rows="1"
-                        placeholder=move || format!("Message {}\u{2026}", helper_name().unwrap_or_else(|| "your helper".into()))
+                        placeholder=move || {
+                            let name = helper_name().unwrap_or_else(|| "your helper".into());
+                            if busy.get() { format!("Message {name}\u{2026} they'll answer as they work") } else { format!("Message {name}\u{2026}") }
+                        }
                         prop:value=move || draft.get()
                         on:input:target=move |ev| draft.set(ev.target().value())
                         on:keydown=on_key
@@ -1080,6 +1194,14 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                         </Show>
                     </div>
                     {desk}
+                    {move || mockup_open.get().map(|id| {
+                        let set = Signal::derive(move || mockups.with(|l| l.iter().find(|s| s.id == id).cloned()));
+                        view! {
+                            <leptos::portal::Portal>
+                                <crate::mockups::MockupPage set=set project=pid.get_value() on_close=Callback::new(move |_: ()| mockup_open.set(None)) />
+                            </leptos::portal::Portal>
+                        }
+                    })}
                 </div>
             </Show>
         </section>

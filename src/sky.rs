@@ -170,7 +170,14 @@ fn animate(sky: web_sys::HtmlDivElement, canvas: web_sys::HtmlCanvasElement, clo
 
     let frame: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
     let next = frame.clone();
+    let mut drawn = 0.0_f64;
     *frame.borrow_mut() = Some(Closure::new(move |time: f64| {
+        if !crate::pace::due(&mut drawn, time) {
+            if let Some(cb) = next.borrow().as_ref() {
+                let _ = web_sys::window().unwrap().request_animation_frame(cb.as_ref().unchecked_ref());
+            }
+            return;
+        }
         let (w, h) = window_size();
         let t = time / 1000.0;
         let pointer = mouse.get();

@@ -57,6 +57,9 @@ pub(crate) struct SuggestionData {
 pub(crate) struct SystemData {
     pub star: String,
     pub orbits: u64,
+    /// Every token spent on the project.
+    #[serde(default)]
+    pub tokens: u64,
     pub habitability: u8,
     pub planets: Vec<PlanetData>,
     pub suggestions: Vec<SuggestionData>,
@@ -544,10 +547,17 @@ fn start(canvas: web_sys::HtmlCanvasElement, state: Rc<RefCell<State>>, alive: A
     let next = frame.clone();
     let mut size = (0u32, 0u32);
     let mut last = None::<f64>;
+    let mut drawn = 0.0_f64;
     *frame.borrow_mut() = Some(Closure::new(move |now: f64| {
         if !alive.load(Ordering::Relaxed) {
             // The view closed: let the loop go.
             next.borrow_mut().take();
+            return;
+        }
+        if !crate::pace::due(&mut drawn, now) {
+            if let Some(cb) = next.borrow().as_ref() {
+                let _ = web_sys::window().unwrap().request_animation_frame(cb.as_ref().unchecked_ref());
+            }
             return;
         }
         let dt = last.map(|l| ((now - l) / 1000.0).min(0.1)).unwrap_or(0.016);
@@ -741,12 +751,44 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
             ctx.set_font(&format!("600 {}px {FONT}", if level > 0.6 { 13 } else { 11 }));
             ctx.set_fill_style_str(&rgba(WHITE, 0.82 * (v.detail - 0.6) / 0.4));
             let _ = ctx.fill_text(&p.name, sx, sy + r + 16.0);
+            let mut line = sy + r + 30.0;
             if level > 0.62 {
                 ctx.set_font(&format!("400 11px {FONT}"));
                 ctx.set_fill_style_str(&rgba((0.66, 0.7, 0.84), 0.75));
-                let _ = ctx.fill_text(&p.builder, sx, sy + r + 30.0);
+                let _ = ctx.fill_text(&p.builder, sx, line);
+                line += 14.0;
             }
+            ctx.set_font(&format!("600 11px {FONT}"));
+            ctx.set_fill_style_str(&rgba((0.55, 0.95, 0.85), 0.85 * (v.detail - 0.6) / 0.4));
+            let _ = ctx.fill_text(&short_tokens(p.tokens), sx, line);
         }
+    }
+
+    // The project's total, on a pill under the star.
+    {
+        let total = data.tokens.max(data.planets.iter().map(|p| p.tokens).sum());
+        let extent = sun_list
+            .iter()
+            .map(|&(x, y, r, _)| {
+                let (_, sy) = v.screen(x, y);
+                sy - oy + (r * v.scale).max(4.0) * 1.15
+            })
+            .fold(0.0_f64, f64::max);
+        let text = short_tokens(total);
+        ctx.set_font(&format!("600 12px {FONT}"));
+        ctx.set_text_align("center");
+        let w = ctx.measure_text(&text).map(|m| m.width()).unwrap_or(60.0) + 20.0;
+        let (px, py) = (ox, oy + extent + 14.0);
+        ctx.set_fill_style_str("rgba(6, 9, 22, 0.72)");
+        ctx.set_stroke_style_str(&rgba(mix(star_rgb, WHITE, 0.4), 0.45));
+        ctx.set_line_width(1.0);
+        round_rect(ctx, px - w / 2.0, py - 11.0, w, 22.0, 11.0);
+        ctx.fill();
+        ctx.stroke();
+        ctx.set_fill_style_str(&rgba(mix(star_rgb, WHITE, 0.6), 0.95));
+        ctx.set_text_baseline("middle");
+        let _ = ctx.fill_text(&text, px, py + 0.5);
+        ctx.set_text_baseline("alphabetic");
     }
 
     // Ships, tethers and flares.
@@ -827,7 +869,11 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
     let _ = web_sys::HtmlElement::style(canvas).set_property("cursor", if hover.is_some() { "pointer" } else if s.drag.is_some() { "grabbing" } else { "grab" });
     if let Some((hit, mx, my)) = hover {
         let lines: Vec<(String, bool)> = match hit {
-            Hit::Star => vec![(star_title(&data.star).to_string(), true), (star_detail(&data.star).to_string(), false)],
+            Hit::Star => vec![
+                (star_title(&data.star).to_string(), true),
+                (star_detail(&data.star).to_string(), false),
+                (format!("{} spent on the whole project", short_tokens(data.tokens.max(data.planets.iter().map(|p| p.tokens).sum()))), false),
+            ],
             Hit::Planet(id) => match data.planets.iter().find(|p| p.id == id) {
                 Some(p) => {
                     let mut l = vec![(p.name.clone(), true), (p.feature.clone(), false)];
@@ -907,6 +953,19 @@ impl PlanetData {
             251..=290 => "Purple",
             _ => "Pink",
         }
+    }
+}
+
+/// A token count short enough for a label: 0 tokens, 950 tokens, 12k tokens, 1.4M tokens.
+fn short_tokens(t: u64) -> String {
+    if t >= 1_000_000 {
+        format!("{:.1}M tokens", t as f64 / 1e6)
+    } else if t >= 10_000 {
+        format!("{}k tokens", t / 1000)
+    } else if t >= 1000 {
+        format!("{:.1}k tokens", t as f64 / 1000.0)
+    } else {
+        format!("{t} tokens")
     }
 }
 

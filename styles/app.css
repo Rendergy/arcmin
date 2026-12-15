@@ -2326,12 +2326,55 @@ button {
 }
 
 .crew-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
   font-size: 13px;
   color: var(--ink-faint);
 }
 
+.status-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Grey when idle, yellow and pulsing while working, blue and pulsing when it needs you. */
+.status-dot {
+  --dot: #6f7485;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+
+.crew-status.busy .status-dot {
+  --dot: #ffd23f;
+  animation: dot-pulse 1.8s ease-in-out infinite;
+}
+
+.crew-status.waiting .status-dot,
+.crew-status.mockups .status-dot {
+  --dot: #4da8ff;
+  animation: dot-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes dot-pulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 4px 0 var(--dot);
+  }
+  50% {
+    transform: scale(1.3);
+    box-shadow: 0 0 12px 3px var(--dot);
+  }
+}
+
 .crew-status.waiting {
-  color: #ffd27a;
+  color: #8cc6ff;
 }
 
 .crew-add {
@@ -2412,6 +2455,9 @@ button {
   margin: 2px 0 0;
   font-size: 13px;
   color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .home-confirm {
@@ -3378,4 +3424,432 @@ button.gallery-item:hover {
   animation-duration: 0.001s !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.12s !important;
+}
+
+/* ---------- Design Mockups: the card in a conversation ---------- */
+
+.mockup-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 18px 10px;
+}
+
+.mockup-card {
+  padding: 12px 14px;
+  border-radius: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: rgba(139, 92, 246, 0.08);
+  border: 1px solid rgba(139, 92, 246, 0.3);
+  animation: pop 0.5s var(--ease) both;
+}
+
+.mockup-card.ready {
+  border-color: rgba(45, 226, 192, 0.6);
+  background: rgba(45, 226, 192, 0.08);
+  box-shadow: 0 0 26px rgba(45, 226, 192, 0.18);
+}
+
+.mockup-card.done {
+  opacity: 0.85;
+}
+
+.mockup-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mockup-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.35), transparent 55%),
+    conic-gradient(from 40deg, var(--teal), var(--violet), var(--pink), #ffb86b, var(--teal));
+  box-shadow: 0 0 14px rgba(139, 92, 246, 0.5);
+}
+
+.mockup-card.ready .mockup-icon {
+  animation: breathe 2.4s ease-in-out infinite;
+}
+
+.mockup-card-text p {
+  margin: 0;
+}
+
+.mockup-card-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.mockup-card-status {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.mockup-strip {
+  display: flex;
+  gap: 5px;
+  overflow: hidden;
+}
+
+.mockup-thumb {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 64px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.mockup-card.done .mockup-thumb {
+  max-width: 120px;
+}
+
+.mockup-thumb.painting,
+.mockup-wait {
+  background: linear-gradient(110deg, rgba(255, 255, 255, 0.04) 30%, rgba(139, 92, 246, 0.35) 50%, rgba(255, 255, 255, 0.04) 70%);
+  background-size: 250% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@keyframes shimmer {
+  to { background-position: -250% 0; }
+}
+
+.mockup-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: picture-in 0.7s var(--ease) both;
+}
+
+.mockup-problem {
+  margin: 0;
+  font-size: 13px;
+  color: #ffd2dc;
+}
+
+.mockup-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mockup-card-actions .primary {
+  min-width: 0;
+  padding: 8px 18px;
+  font-size: 14px;
+}
+
+.mockup-card-actions .link-button {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.crew-status.mockups {
+  color: var(--teal);
+}
+
+/* ---------- Design Mockups: the page ---------- */
+
+.mockup-page {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow-y: auto;
+  padding: 28px 40px 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background:
+    radial-gradient(ellipse at 20% 0%, rgba(45, 226, 192, 0.14), transparent 50%),
+    radial-gradient(ellipse at 90% 100%, rgba(139, 92, 246, 0.2), transparent 55%),
+    rgba(5, 7, 18, 0.94);
+  backdrop-filter: blur(14px);
+  animation: fade 0.35s ease both;
+}
+
+.mockup-head {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.mockup-kicker {
+  margin: 0;
+  font-size: 14px;
+  color: var(--teal);
+}
+
+.mockup-head h1 {
+  margin: 2px 0 0;
+  font-size: 30px;
+  font-weight: 600;
+}
+
+.mockup-steps {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+.mockup-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px 6px 6px;
+  border-radius: 999px;
+  font-size: 14px;
+  color: var(--ink-faint);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.mockup-step b {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.mockup-step.now {
+  color: var(--ink);
+  border-color: rgba(45, 226, 192, 0.6);
+}
+
+.mockup-step.now b {
+  color: #06121a;
+  background: linear-gradient(135deg, var(--teal), var(--green));
+}
+
+.mockup-step.past {
+  color: var(--ink-soft);
+}
+
+.mockup-step.past b {
+  background: rgba(45, 226, 192, 0.3);
+}
+
+.mockup-close {
+  margin-left: 0;
+  font-size: 30px;
+}
+
+.mockup-path {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ink-faint);
+}
+
+.mockup-path img {
+  height: 46px;
+  border-radius: 8px;
+  border: 1px solid rgba(45, 226, 192, 0.5);
+}
+
+.mockup-lead {
+  margin: 0;
+  font-size: 18px;
+  color: var(--ink-soft);
+}
+
+.mockup-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.mockup-grid.n4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.mockup-grid.n2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 1100px;
+  width: 100%;
+  align-self: center;
+}
+
+.mockup-option {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  animation: rise 0.6s var(--ease) both;
+}
+
+.mockup-option:disabled {
+  cursor: default;
+}
+
+.mockup-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 2px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  transition: transform 0.35s var(--ease), border-color 0.3s, box-shadow 0.35s var(--ease);
+}
+
+.mockup-option:not(:disabled):hover .mockup-frame {
+  transform: translateY(-3px);
+  border-color: rgba(209, 108, 245, 0.6);
+}
+
+.mockup-option.chosen .mockup-frame {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(45, 226, 192, 0.25), 0 14px 40px rgba(45, 226, 192, 0.3);
+  transform: translateY(-3px) scale(1.02);
+}
+
+.mockup-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: picture-in 0.8s var(--ease) both;
+}
+
+.mockup-wait {
+  position: absolute;
+  inset: 0;
+}
+
+.mockup-failed {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 10px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-faint);
+}
+
+.mockup-number {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  background: rgba(6, 9, 22, 0.72);
+  backdrop-filter: blur(6px);
+}
+
+.mockup-option.chosen .mockup-number {
+  color: #06121a;
+  background: linear-gradient(135deg, var(--teal), var(--green));
+}
+
+.mockup-label {
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.mockup-option.chosen .mockup-label {
+  color: var(--ink);
+}
+
+.mockup-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: center;
+  padding-top: 6px;
+}
+
+.mockup-final {
+  margin: auto;
+  display: flex;
+  align-items: center;
+  gap: 34px;
+  max-width: 1200px;
+}
+
+.mockup-final img {
+  max-height: 70vh;
+  max-width: 60vw;
+  border-radius: 20px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6), 0 0 60px rgba(45, 226, 192, 0.25);
+  animation: picture-in 0.8s var(--ease) both;
+}
+
+.mockup-final-text {
+  max-width: 340px;
+}
+
+.mockup-final-text h2 {
+  margin: 0 0 8px;
+  font-size: 28px;
+}
+
+.mockup-final-text p {
+  margin: 0 0 20px;
+  color: var(--ink-soft);
+  line-height: 1.55;
+}
+
+/* What a working helper is doing, beside the dots */
+.thinking-row {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 4px 6px;
+  max-width: 100%;
+}
+
+.thinking-row .thinking {
+  flex: none;
+  align-self: center;
+  margin: 0;
+}
+
+.thinking-text {
+  font-size: 14px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: fade 0.4s ease both;
+}
+
+/* Minimized, nothing needs to move: the window can't be seen. */
+.window-hidden *,
+.window-hidden *::before,
+.window-hidden *::after {
+  animation-play-state: paused !important;
+}
+
+/* While a picture paints, the big background motion rests so the painter gets the graphics card. */
+.engine-busy .a1,
+.engine-busy .a2,
+.engine-busy .a3,
+.engine-busy .a4,
+.engine-busy .cloud i,
+.engine-busy .cloud b {
+  animation-play-state: paused;
 }

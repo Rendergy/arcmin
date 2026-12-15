@@ -2,6 +2,8 @@ mod board;
 mod images;
 mod kepler;
 mod markdown;
+mod mockups;
+mod pace;
 mod project;
 mod settings;
 mod sky;
@@ -93,6 +95,7 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
     provide_context(Nav { page, kepler_ask: RwSignal::new(None), open_project: RwSignal::new(None) });
     let menu_open = RwSignal::new(false);
     settings::load_motion();
+    pace::follow();
     let settings_profile = profile.clone();
 
     view! {

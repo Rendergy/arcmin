@@ -1,6 +1,8 @@
 mod helpers;
 mod images;
 mod kepler;
+mod mockups;
+mod painter;
 mod profiles;
 mod projects;
 mod settings;
@@ -28,8 +30,15 @@ fn kepler_stop(kepler: State<'_, Kepler>) {
     kepler.stop();
 }
 
+/// Whether the window is minimized right now (the animations rest while it is).
+#[tauri::command]
+fn window_minimized(window: tauri::Window) -> bool {
+    window.is_minimized().unwrap_or(false)
+}
+
 #[tauri::command]
 fn usage_now(app: AppHandle) -> Usage {
+    kepler::refresh_usage(&app);
     kepler::last_usage(&app)
 }
 
@@ -271,10 +280,10 @@ fn settings_get(app: AppHandle) -> SettingsView {
 fn settings_set(app: AppHandle, kepler: State<'_, Kepler>, helpers: State<'_, Helpers>, settings: Settings) -> Result<SettingsView, String> {
     let before = settings::get(&app);
     let saved = settings::set(&app, settings)?;
-    if (before.kepler_model, before.kepler_effort, before.own_connectors) != (saved.kepler_model.clone(), saved.kepler_effort.clone(), saved.own_connectors) {
+    if (before.kepler_model, before.kepler_effort, before.own_connectors, before.compact_at.clone()) != (saved.kepler_model.clone(), saved.kepler_effort.clone(), saved.own_connectors, saved.compact_at.clone()) {
         kepler.stop();
     }
-    if (before.helper_model, before.helper_effort, before.own_connectors) != (saved.helper_model.clone(), saved.helper_effort.clone(), saved.own_connectors) {
+    if (before.helper_model, before.helper_effort, before.own_connectors, before.compact_at) != (saved.helper_model.clone(), saved.helper_effort.clone(), saved.own_connectors, saved.compact_at.clone()) {
         helpers.stop_idle();
     }
     Ok(settings_view(&app, saved))
@@ -373,6 +382,28 @@ async fn image_polish(app: AppHandle, idea: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || images::polish(&app, &idea)).await.map_err(|e| e.to_string())?
 }
 
+// ---------- Design Mockups ----------
+
+#[tauri::command]
+fn mockups_list(app: AppHandle, mockups: State<'_, mockups::Mockups>, project: String) -> Result<Vec<mockups::MockupSet>, String> {
+    mockups.list(&app, &project)
+}
+
+#[tauri::command]
+fn mockup_pick(app: AppHandle, mockups: State<'_, mockups::Mockups>, project: String, set: String, index: usize) -> Result<(), String> {
+    mockups.pick(&app, &project, &set, index)
+}
+
+#[tauri::command]
+fn mockup_resume(app: AppHandle, mockups: State<'_, mockups::Mockups>, project: String, set: String) -> Result<(), String> {
+    mockups.resume(&app, &project, &set)
+}
+
+#[tauri::command]
+fn mockup_skip(app: AppHandle, mockups: State<'_, mockups::Mockups>, project: String, set: String) -> Result<(), String> {
+    mockups.skip(&app, &project, &set)
+}
+
 // ---------- Small things ----------
 
 /// Open a web link in the user's browser instead of inside Arcmin's window.
@@ -395,6 +426,7 @@ pub fn run() {
         .manage(Helpers::default())
         .manage(StarChart::default())
         .manage(Images::default())
+        .manage(mockups::Mockups::default())
         .invoke_handler(tauri::generate_handler![
             kepler_send,
             kepler_stop,
@@ -442,8 +474,24 @@ pub fn run() {
             image_show,
             image_save_copy,
             image_polish,
+            mockups_list,
+            mockup_pick,
+            mockup_resume,
+            mockup_skip,
+            window_minimized,
             open_link
         ])
+        // Minimized, the window can't be seen: its animations rest.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Resized(_) = event {
+                let hidden = window.is_minimized().unwrap_or(false);
+                let _ = tauri::Emitter::emit(window, "window-state", serde_json::json!({ "hidden": hidden }));
+            }
+        })
+        .setup(|app| {
+            kepler::watch_usage(app.handle().clone());
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("Arcmin couldn't start");
 }

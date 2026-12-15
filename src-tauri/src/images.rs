@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
+pub use crate::painter::Stopper;
+use crate::painter::Fail;
 use crate::profiles::{self, Profiles};
 
 struct Part {
@@ -142,7 +144,12 @@ pub struct Images {
     /// Set to stop the download.
     stop_download: Arc<AtomicBool>,
     downloading: Arc<AtomicBool>,
-    making: Mutex<Option<Child>>,
+    making: Stopper,
+    studio_busy: AtomicBool,
+    /// Held while the engine paints, so pictures take turns on the graphics card.
+    pub(crate) engine: Mutex<()>,
+    /// The engine kept loaded between pictures, while it's running.
+    pub(crate) server: Mutex<Option<crate::painter::Server>>,
     list: Mutex<()>,
 }
 
@@ -216,7 +223,7 @@ impl Images {
         Ok(Status {
             ready: PARTS.iter().all(|p| have_part(&dir, p)),
             downloading: self.downloading.load(Ordering::SeqCst),
-            making: self.making.lock().map(|m| m.is_some()).unwrap_or(false),
+            making: self.studio_busy.load(Ordering::SeqCst),
             total: total_size(),
             have: parts.iter().map(|p| p.have).sum(),
             parts,
@@ -254,6 +261,8 @@ impl Images {
             return Err("Pause the download first.".into());
         }
         let dir = studio_dir(app)?;
+        // The kept-loaded engine holds the files open.
+        crate::painter::shut_down(app);
         let _ = std::fs::remove_dir_all(dir.join("engine"));
         std::fs::remove_dir_all(dir.join("models")).map_err(|e| e.to_string())
     }
@@ -283,11 +292,7 @@ impl Images {
     }
 
     pub fn stop_making(&self) {
-        if let Ok(mut making) = self.making.lock() {
-            if let Some(mut child) = making.take() {
-                let _ = child.kill();
-            }
-        }
+        self.making.stop();
     }
 
     /// Start making a picture. Progress and the finished picture arrive as `images` events.
@@ -296,87 +301,184 @@ impl Images {
         if prompt.is_empty() {
             return Err("Describe the picture first.".into());
         }
-        let dir = studio_dir(app)?;
-        if !PARTS.iter().all(|p| have_part(&dir, p)) {
+        if !is_ready(app) {
             return Err("Image Studio isn't downloaded yet.".into());
         }
-        let (width, height) = (width.clamp(256, 1536) / 64 * 64, height.clamp(256, 1536) / 64 * 64);
-        let seed = seed.unwrap_or_else(|| (nanos() % 2_000_000_000) as i64);
-        let images = images_dir(app)?;
-        let id = format!("i{:x}", nanos());
-        let out = images.join(format!("{id}.png"));
-        let preview = images.join("work").join("preview.png");
-        let _ = std::fs::remove_file(&preview);
-
-        let models = dir.join("models");
-        let mut cmd = Command::new(engine_exe(&dir));
-        cmd.arg("--diffusion-model").arg(models.join("flux1-schnell-Q4_0.gguf"));
-        cmd.arg("--vae").arg(models.join("ae.safetensors"));
-        cmd.arg("--clip_l").arg(models.join("clip_l.safetensors"));
-        cmd.arg("--t5xxl").arg(models.join("t5xxl-Q4_0.gguf"));
-        cmd.args(["--cfg-scale", "1.0", "--sampling-method", "euler", "--steps", "4", "--vae-tiling"]);
-        cmd.args(["-W", &width.to_string(), "-H", &height.to_string(), "-s", &seed.to_string()]);
-        cmd.args(["--preview", "proj", "--preview-interval", "1", "--preview-path"]).arg(&preview);
-        cmd.arg("-o").arg(&out);
-        cmd.arg("-p").arg(&prompt);
-        cmd.current_dir(dir.join("engine")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        profiles::no_window(&mut cmd);
-
-        let mut making = self.making.lock().map_err(|_| "busy")?;
-        if making.is_some() {
+        if self.studio_busy.swap(true, Ordering::SeqCst) {
             return Err("A picture is already being made.".into());
         }
-        let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the picture engine ({e})."))?;
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        *making = Some(child);
-        drop(making);
-
-        let _ = app.emit("images", Out::Phase { phase: "load".into() });
-        let log = Arc::new(Mutex::new(Watch::default()));
-        let mut readers = Vec::new();
-        for stream in [stdout.map(|s| Box::new(s) as Box<dyn Read + Send>), stderr.map(|s| Box::new(s) as Box<dyn Read + Send>)].into_iter().flatten() {
-            let (app, log, preview) = (app.clone(), log.clone(), preview.clone());
-            readers.push(std::thread::spawn(move || watch(&app, stream, &log, &preview)));
-        }
-
-        let app = app.clone();
-        let started = Instant::now();
-        std::thread::spawn(move || {
-            for r in readers {
-                let _ = r.join();
+        let (width, height) = (width.clamp(256, 1536) / 64 * 64, height.clamp(256, 1536) / 64 * 64);
+        let seed = seed.unwrap_or_else(random_seed);
+        let images = match images_dir(app) {
+            Ok(d) => d,
+            Err(e) => {
+                self.studio_busy.store(false, Ordering::SeqCst);
+                return Err(e);
             }
-            let images_state = app.state::<Images>();
-            let status = images_state.making.lock().ok().and_then(|mut m| m.take()).and_then(|mut c| c.wait().ok());
-            let stopped = status.is_none();
-            if out.exists() {
-                let picture = Picture {
-                    id,
-                    prompt,
-                    width,
-                    height,
-                    seed,
-                    created: now(),
-                    seconds: started.elapsed().as_secs_f32(),
-                    path: out.to_string_lossy().into_owned(),
-                };
-                let saved = images_state.list.lock().map_err(|_| "busy".to_string()).and_then(|_g| {
-                    let mut list = read_list(&images);
-                    list.push(picture.clone());
-                    write_list(&images, &list)
-                });
-                let _ = match saved {
-                    Ok(()) => app.emit("images", Out::Done { picture }),
-                    Err(text) => app.emit("images", Out::Failed { text }),
-                };
-            } else if stopped {
-                let _ = app.emit("images", Out::Failed { text: String::new() });
-            } else {
-                let tail = log.lock().map(|w| w.lines.iter().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default();
-                let _ = app.emit("images", Out::Failed { text: explain_failure(&tail) });
+        };
+        let id = format!("i{:x}", nanos());
+        let job = Paint {
+            prompt: prompt.clone(),
+            width,
+            height,
+            seed,
+            out: images.join(format!("{id}.png")),
+            preview: Some(images.join("work").join("preview.png")),
+        };
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let emitter = app.clone();
+            let state = app.state::<Images>();
+            let result = paint(&app, &job, &state.making, Arc::new(move |out| {
+                let _ = emitter.emit("images", out);
+            }));
+            state.studio_busy.store(false, Ordering::SeqCst);
+            match result {
+                Ok(()) => {
+                    let picture = Picture {
+                        id,
+                        prompt,
+                        width,
+                        height,
+                        seed,
+                        created: now(),
+                        seconds: started.elapsed().as_secs_f32(),
+                        path: job.out.to_string_lossy().into_owned(),
+                    };
+                    let saved = state.list.lock().map_err(|_| "busy".to_string()).and_then(|_g| {
+                        let mut list = read_list(&images);
+                        list.push(picture.clone());
+                        write_list(&images, &list)
+                    });
+                    let _ = match saved {
+                        Ok(()) => app.emit("images", Out::Done { picture }),
+                        Err(text) => app.emit("images", Out::Failed { text }),
+                    };
+                }
+                Err(text) => {
+                    let _ = app.emit("images", Out::Failed { text });
+                }
             }
         });
         Ok(())
+    }
+}
+
+pub fn random_seed() -> i64 {
+    (nanos() % 2_000_000_000) as i64
+}
+
+/// Is the engine and model downloaded?
+pub fn is_ready(app: &AppHandle) -> bool {
+    studio_dir(app).map(|dir| PARTS.iter().all(|p| have_part(&dir, p))).unwrap_or(false)
+}
+
+/// One picture for the engine to paint.
+pub struct Paint {
+    pub prompt: String,
+    pub width: u32,
+    pub height: u32,
+    pub seed: i64,
+    pub out: PathBuf,
+    /// Where to keep a preview picture that updates each step, if wanted.
+    pub preview: Option<PathBuf>,
+}
+
+pub type Progress = Arc<dyn Fn(Out) + Send + Sync>;
+
+/// Tells the window the engine is painting, so its animations step back, until dropped.
+struct EngineBusy(AppHandle);
+
+impl EngineBusy {
+    fn new(app: &AppHandle) -> Self {
+        let _ = app.emit("engine", serde_json::json!({ "busy": true }));
+        EngineBusy(app.clone())
+    }
+}
+
+impl Drop for EngineBusy {
+    fn drop(&mut self) {
+        let _ = self.0.emit("engine", serde_json::json!({ "busy": false }));
+    }
+}
+
+/// Paint one picture, waiting first for any picture already being painted (the graphics card
+/// paints one at a time). Blocks until it's done. `slot` stops it; a stopped picture returns an
+/// empty error.
+pub fn paint(app: &AppHandle, job: &Paint, slot: &Stopper, progress: Progress) -> Result<(), String> {
+    let dir = studio_dir(app)?;
+    if !PARTS.iter().all(|p| have_part(&dir, p)) {
+        return Err("Image Studio isn't downloaded yet.".into());
+    }
+    slot.reset();
+    let state = app.state::<Images>();
+    let _turn = match state.engine.try_lock() {
+        Ok(turn) => turn,
+        Err(_) => {
+            progress(Out::Phase { phase: "queue".into() });
+            state.engine.lock().map_err(|_| "The picture engine is busy.".to_string())?
+        }
+    };
+    if slot.stopped() {
+        return Err(String::new());
+    }
+    let _busy = EngineBusy::new(app);
+    progress(Out::Phase { phase: "load".into() });
+    if let Some(preview) = &job.preview {
+        let _ = std::fs::remove_file(preview);
+    }
+    match crate::painter::paint(app, &dir, job, slot, &progress) {
+        Ok(()) => return Ok(()),
+        Err(Fail::Stopped) => return Err(String::new()),
+        Err(Fail::Engine(why)) => {
+            // Start over with the one-at-a-time engine, which needs no server.
+            crate::painter::note_failure(&dir, &why);
+            crate::painter::shut_down(app);
+            progress(Out::Phase { phase: "load".into() });
+        }
+    }
+    if slot.stopped() {
+        return Err(String::new());
+    }
+    let models = dir.join("models");
+    let mut cmd = Command::new(engine_exe(&dir));
+    cmd.arg("--diffusion-model").arg(models.join("flux1-schnell-Q4_0.gguf"));
+    cmd.arg("--vae").arg(models.join("ae.safetensors"));
+    cmd.arg("--clip_l").arg(models.join("clip_l.safetensors"));
+    cmd.arg("--t5xxl").arg(models.join("t5xxl-Q4_0.gguf"));
+    cmd.args(["--cfg-scale", "1.0", "--sampling-method", "euler", "--steps", "4", "--vae-tiling"]);
+    cmd.args(["-W", &job.width.to_string(), "-H", &job.height.to_string(), "-s", &job.seed.to_string()]);
+    if let Some(preview) = &job.preview {
+        cmd.args(["--preview", "proj", "--preview-interval", "1", "--preview-path"]).arg(preview);
+    }
+    cmd.arg("-o").arg(&job.out);
+    cmd.arg("-p").arg(&job.prompt);
+    cmd.current_dir(dir.join("engine")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    profiles::no_window(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the picture engine ({e})."))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    *slot.child.lock().map_err(|_| "busy")? = Some(child);
+
+    let log = Arc::new(Mutex::new(Watch::default()));
+    let mut readers = Vec::new();
+    for stream in [stdout.map(|s| Box::new(s) as Box<dyn Read + Send>), stderr.map(|s| Box::new(s) as Box<dyn Read + Send>)].into_iter().flatten() {
+        let (progress, log, preview) = (progress.clone(), log.clone(), job.preview.clone());
+        readers.push(std::thread::spawn(move || watch(&progress, stream, &log, preview.as_deref())));
+    }
+    for r in readers {
+        let _ = r.join();
+    }
+    let status = slot.child.lock().ok().and_then(|mut m| m.take()).and_then(|mut c| c.wait().ok());
+    if job.out.exists() {
+        Ok(())
+    } else if status.is_none() {
+        Err(String::new())
+    } else {
+        let tail = log.lock().map(|w| w.lines.iter().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        Err(explain_failure(&tail))
     }
 }
 
@@ -388,8 +490,8 @@ struct Watch {
     step: u32,
 }
 
-/// Read the engine's output, turning its log and progress bars into `images` events.
-fn watch(app: &AppHandle, mut stream: Box<dyn Read + Send>, log: &Mutex<Watch>, preview: &Path) {
+/// Read the engine's output, turning its log and progress bars into progress events.
+fn watch(progress: &Progress, mut stream: Box<dyn Read + Send>, log: &Mutex<Watch>, preview: Option<&Path>) {
     let mut buf = [0u8; 4096];
     let mut line = Vec::new();
     loop {
@@ -403,7 +505,7 @@ fn watch(app: &AppHandle, mut stream: Box<dyn Read + Send>, log: &Mutex<Watch>, 
                     let text = String::from_utf8_lossy(&line).into_owned();
                     line.clear();
                     if let Ok(mut w) = log.lock() {
-                        read_line(app, &mut w, &text, preview);
+                        read_line(progress, &mut w, &text, preview);
                     }
                 }
             } else {
@@ -413,25 +515,25 @@ fn watch(app: &AppHandle, mut stream: Box<dyn Read + Send>, log: &Mutex<Watch>, 
     }
 }
 
-fn read_line(app: &AppHandle, w: &mut Watch, text: &str, preview: &Path) {
+fn read_line(progress: &Progress, w: &mut Watch, text: &str, preview: Option<&Path>) {
     let lower = text.to_lowercase();
     if lower.contains("sampling using") || lower.contains("generating image") || lower.contains("sampling start") {
         if w.phase != "paint" {
             w.phase = "paint";
-            let _ = app.emit("images", Out::Phase { phase: "paint".into() });
+            progress(Out::Phase { phase: "paint".into() });
         }
     } else if lower.contains("sample completed") || lower.contains("sampling completed") || lower.contains("vae_decode") {
         if w.phase == "paint" {
             w.phase = "finish";
-            let _ = app.emit("images", Out::Phase { phase: "finish".into() });
+            progress(Out::Phase { phase: "finish".into() });
         }
     }
     // Progress bars look like "  |=====>     | 2/4 - 1.20s/it".
     if w.phase == "paint" {
-        if let Some((step, steps)) = progress(text) {
+        if let Some((step, steps)) = parse_progress(text) {
             if steps <= 100 && step != w.step && step > 0 {
                 w.step = step;
-                let _ = app.emit("images", Out::Step { step, steps, preview: preview.exists() });
+                progress(Out::Step { step, steps, preview: preview.is_some_and(|p| p.exists()) });
             }
         }
     }
@@ -443,7 +545,8 @@ fn read_line(app: &AppHandle, w: &mut Watch, text: &str, preview: &Path) {
     }
 }
 
-fn progress(text: &str) -> Option<(u32, u32)> {
+fn parse_progress(text: &str) -> Option<(u32, u32)> {
+
     let after = &text[text.rfind('|')? + 1..];
     let word = after.split_whitespace().next()?;
     let (a, b) = word.split_once('/')?;

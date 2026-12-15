@@ -123,6 +123,9 @@ pub struct System {
     /// The latest health a helper reported when finishing a planet, 0-100.
     #[serde(default)]
     pub health: Option<u8>,
+    /// Every token the helpers have spent on this project, on a planet or not.
+    #[serde(default)]
+    pub tokens: u64,
     #[serde(default)]
     pub planets: Vec<Planet>,
     #[serde(default)]
@@ -143,6 +146,7 @@ impl System {
             good: 0,
             bad: 0,
             health: None,
+            tokens: 0,
             planets: Vec::new(),
             suggestions: Vec::new(),
             offer_suggestions: true,
@@ -404,6 +408,8 @@ impl StarChart {
             .unwrap_or_default();
         let _ = self.edit(app, project, |s| {
             s.orbits += 1;
+            // Older systems counted only planet work: start the total from that.
+            s.tokens = s.tokens.max(s.planets.iter().map(|p| p.tokens).sum()) + tokens;
             if is_error {
                 s.bad += 1;
             } else {
@@ -480,6 +486,19 @@ another helper is already building, and build one at a time.
 whole project is now, 0 to 100 (does it run, does what's built work).
 - suggest: when you have a real idea the user didn't ask for, offer it with suggest (one short idea and \
 why) instead of building it. It flies to the user on a rocket. Only build it if they say yes.
+- design_mockups: Arcmin paints pictures on the user's computer (its Image Studio). Whenever you start \
+something people will see (a place, building, level, creature, item, vehicle, screen, logo or look), \
+start Design Mockups for it first, without asking: call design_mockups with the subject, where it will be \
+built (made_in), and 10 clearly different directions (different themes, palettes, shapes and moods) that \
+could really be built there; a Roblox place must look buildable in Roblox Studio, not like a film. Each \
+option describes the thing itself: shapes, colors, materials, layout, lighting and mood. Arcmin adds the \
+art style, so leave that out. Mockups never show people, avatars, players or crowds, and never any \
+writing (no signs with words, labels, logos or numbers): show places and things empty and unlabeled, \
+and skip mockups for human characters. The user picks a favorite, then one of 4 deeper takes, then one of 2 \
+final takes, in their own time. After calling it, tell the user in one short line that their mockups are \
+on the way and that the Design Mockups button opens them; then work only on parts that don't depend on \
+the look, or stop and wait. When the final pick arrives as a message, look at the picture with Read and \
+build to match it. Skip mockups for small tweaks and for work nobody sees.
 - set_specialty: when the user tells you what to specialize in (\"I want you to focus on UI design\"), \
 record it with set_specialty, then work mostly in that area.
 Never mention these tools by name to the user; just talk about planets if it comes up.";
@@ -488,6 +507,34 @@ Never mention these tools by name to the user; just talk about planets if it com
 
 fn tools() -> Value {
     json!([
+        {
+            "name": "design_mockups",
+            "description": "Start Design Mockups: Arcmin paints 10 pictures of different visual directions for what you're about to build, and the user narrows them down (10, then 4, then 2). You get their final pick as a message with the picture's path, to use as your reference.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "subject": { "type": "string", "description": "What the mockups show, in a few words, like \"Space station hub\"" },
+                    "brief": { "type": "string", "description": "One or two sentences about it: what it's for, where it's used (for example a Roblox game), anything the user asked for" },
+                    "made_in": { "type": "string", "enum": ["roblox", "game", "website", "app", "other"], "description": "Where it will be built: roblox (a Roblox game), game (another 3D game), website, app, or other. Arcmin paints the pictures to look like that." },
+                    "shape": { "type": "string", "enum": ["square", "wide", "tall"], "description": "Picture shape: wide for places, scenes and screens; tall for characters and phone screens; square otherwise" },
+                    "options": {
+                        "type": "array",
+                        "minItems": 10,
+                        "maxItems": 10,
+                        "description": "Exactly 10 clearly different directions",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": { "type": "string", "description": "2 to 4 words naming the direction, like \"Cozy retro-futurism\"" },
+                                "prompt": { "type": "string", "description": "A full picture description for the image generator: the subject and its shapes, colors, materials, layout, lighting, mood and camera. Leave out art style (Arcmin adds the look of where it's built). Never include people, avatars, players or crowds, and no writing (signs with words, labels, logos, numbers): the place or thing is empty and unlabeled. Under 80 words." }
+                            },
+                            "required": ["label", "prompt"]
+                        }
+                    }
+                },
+                "required": ["subject", "made_in", "options"]
+            }
+        },
         {
             "name": "star_chart",
             "description": "See the project's solar system: the star, its age, its habitability, and every planet (feature) with who is building it and whether it's finished.",
@@ -579,6 +626,21 @@ fn call(file: &Path, helper: &str, name: &str, input: &Value) -> Result<String, 
         "finish_planet" => {
             let p = system.active(helper).ok_or("You aren't building a planet right now.")?;
             Ok(format!("{} is finished. Nice work.", p.name))
+        }
+        "design_mockups" => {
+            crate::mockups::check(input)?;
+            let open = crate::mockups::read_all(&file.with_file_name("mockups"))
+                .into_iter()
+                .any(|s| s.helper == helper && !matches!(s.state.as_str(), "done" | "skipped"));
+            if open {
+                return Err("Your last mockups are still waiting for the user's pick. Keep working on other parts until it arrives.".into());
+            }
+            Ok(format!(
+                "Design Mockups for {} started: 10 pictures are painting on the user's computer now, and they'll narrow them \
+                 down to one. Tell the user in one short line that their mockups are on the way and to press Design Mockups \
+                 to pick. Don't build the look until their final pick arrives as a message.",
+                text(input, "subject", 80)
+            ))
         }
         "suggest" => {
             if !system.offer_suggestions {

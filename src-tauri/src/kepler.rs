@@ -8,6 +8,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -303,6 +304,7 @@ fn handle(app: &AppHandle, event: &Value) {
         }
         "rate_limit_event" => record_usage(app, event),
         "result" => {
+            refresh_usage(app);
             let is_error = event["is_error"].as_bool().unwrap_or(false);
             let text = if is_error { event["result"].as_str().map(str::to_string) } else { None };
             emit(Out::Done { is_error, text });
@@ -331,18 +333,114 @@ fn create_project(app: &AppHandle, input: &Value) -> Option<crate::projects::Pro
     Some(project)
 }
 
-/// Update the 5-hour and weekly bars from a `rate_limit_event`.
-pub fn record_usage(app: &AppHandle, event: &Value) {
-    let windows = &event["rate_limit_info"]["unifiedWindows"];
-    let read = |w: &Value| -> Option<Window> {
-        let used = w["utilization"].as_f64()? * 100.0;
-        Some(Window { used, resets_at: w["resetsAt"].as_i64() })
-    };
-    let usage = Usage { five: read(&windows["five_hour"]), week: read(&windows["seven_day"]) };
-    if usage.five.is_some() || usage.week.is_some() {
-        save_usage(app, &usage);
-        let _ = app.emit("usage", usage);
+/// Claude mentioned its rate limits mid-run: usage moved, so check the real numbers soon.
+pub fn record_usage(app: &AppHandle, _event: &Value) {
+    refresh_usage(app);
+}
+
+/// When usage was last asked for, in seconds, so checks don't pile up.
+static LAST_USAGE_CHECK: AtomicU64 = AtomicU64::new(0);
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Check usage now in the background, unless it was checked in the last 20 seconds.
+pub fn refresh_usage(app: &AppHandle) {
+    let now = now_secs();
+    let last = LAST_USAGE_CHECK.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < 20 || LAST_USAGE_CHECK.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
     }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(usage) = fetch_usage(&app) {
+            save_usage(&app, &usage);
+            let _ = app.emit("usage", usage);
+        }
+    });
+}
+
+/// Keep the bars current: check every minute while someone is signed in, since anything else
+/// using the same Claude account (the terminal, claude.ai) counts too.
+pub fn watch_usage(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        if app.state::<Profiles>().current(&app).is_some() {
+            refresh_usage(&app);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    });
+}
+
+/// Ask Claude for the account's live usage, the numbers its own usage screen shows. This sends
+/// no prompt, so it costs nothing.
+fn fetch_usage(app: &AppHandle) -> Option<Usage> {
+    let profile = app.state::<Profiles>().current(app)?;
+    let mut cmd = Command::new(claude_program());
+    if let Some(dir) = profiles::claude_dir(app, &profile) {
+        cmd.env("CLAUDE_CONFIG_DIR", dir);
+    }
+    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    profiles::no_window(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let ask = json!({ "type": "control_request", "request_id": "usage", "request": { "subtype": "get_usage" } });
+    let _ = writeln!(stdin, "{ask}");
+    let _ = stdin.flush();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if v["type"] == "control_response" && v["response"]["request_id"] == "usage" {
+                    let _ = tx.send(v);
+                    return;
+                }
+            }
+        }
+    });
+    let reply = rx.recv_timeout(std::time::Duration::from_secs(25)).ok();
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    let limits = &reply?["response"]["response"]["rate_limits"];
+    let read = |w: &Value| -> Option<Window> {
+        let used = w["utilization_precise"].as_f64().or_else(|| w["utilization"].as_f64())?;
+        Some(Window { used, resets_at: w["resets_at"].as_str().and_then(parse_time) })
+    };
+    let usage = Usage { five: read(&limits["five_hour"]), week: read(&limits["seven_day"]) };
+    (usage.five.is_some() || usage.week.is_some()).then_some(usage)
+}
+
+/// Seconds since 1970 from a time like 2026-12-15T04:10:00.46+00:00.
+fn parse_time(text: &str) -> Option<i64> {
+    let (date, rest) = text.split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>());
+    let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
+    let cut = rest.find(['Z', '+', '-']).unwrap_or(rest.len());
+    let (clock, zone) = rest.split_at(cut);
+    let mut c = clock.split(':');
+    let (h, min) = (c.next()?.parse::<i64>().ok()?, c.next()?.parse::<i64>().ok()?);
+    let sec = c.next().and_then(|s| s.split('.').next()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+    let offset = match zone.chars().next() {
+        Some(sign @ ('+' | '-')) => {
+            let mut z = zone[1..].split(':');
+            let mins = z.next()?.parse::<i64>().ok()? * 60 + z.next().and_then(|m| m.parse::<i64>().ok()).unwrap_or(0);
+            if sign == '+' { mins * 60 } else { -mins * 60 }
+        }
+        _ => 0,
+    };
+    // Days since 1970 for a calendar date (Howard Hinnant's method).
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + min * 60 + sec - offset)
 }
 
 /// A few plain words about what Kepler is doing with a tool.
@@ -402,4 +500,17 @@ pub fn last_usage(app: &AppHandle) -> Usage {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_time;
+
+    #[test]
+    fn reset_times_are_read() {
+        assert_eq!(parse_time("2026-12-15T04:10:00.460726+00:00"), Some(1_797_307_800));
+        assert_eq!(parse_time("2026-12-15T14:00:00+05:00"), Some(1_797_325_200));
+        assert_eq!(parse_time("2026-12-15T04:10:00Z"), Some(1_797_307_800));
+        assert_eq!(parse_time("soon"), None);
+    }
 }

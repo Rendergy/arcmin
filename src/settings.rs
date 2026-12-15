@@ -20,6 +20,8 @@ pub struct Settings {
     pub motion: String,
     pub projects_folder: Option<String>,
     #[serde(default)]
+    pub compact_at: String,
+    #[serde(default)]
     pub projects_folder_shown: String,
 }
 
@@ -64,6 +66,14 @@ const TRUST: [(&str, &str, &str); 3] = [
     ("ask", "Ask me first", "Helpers ask before changing files or running commands"),
     ("edits", "Edit freely", "Helpers change files on their own and ask before running commands"),
     ("auto", "Auto", "Helpers decide for themselves what's safe, and ask only about risky steps"),
+];
+
+const COMPACT: [(&str, &str, &str); 5] = [
+    ("200k", "200k", "Condenses often, so chats stay light and quick"),
+    ("400k", "400k", "Condenses once a chat gets long. A good balance"),
+    ("600k", "600k", "Keeps more of the chat word for word before condensing"),
+    ("800k", "800k", "Condenses rarely. Long chats use more of your limits"),
+    ("auto", "Claude's pick", "Whatever Claude Code would do on its own"),
 ];
 
 const ON_OFF: [(&str, &str, &str); 2] = [("on", "On", ""), ("off", "Off", "")];
@@ -186,6 +196,12 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                         <p class="settings-sub">"The crew that builds inside your projects."</p>
                         <Choice label="Brain" options=&MODELS value=field(|s| s.helper_model.clone()) on_pick=pick(|s, v| s.helper_model = v) />
                         <Choice label="Effort" options=&EFFORTS value=field(|s| s.helper_effort.clone()) on_pick=pick(|s, v| s.helper_effort = v) />
+                        <Choice
+                            label="Condense chat history at (tokens)"
+                            options=&COMPACT
+                            value=field(|s| s.compact_at.clone())
+                            on_pick=pick(|s, v| s.compact_at = v)
+                        />
                         <Choice label="New projects start with" options=&TRUST value=field(|s| s.default_trust.clone()) on_pick=pick(|s, v| s.default_trust = v) />
                         <Choice
                             label="Idea rockets in new projects"
