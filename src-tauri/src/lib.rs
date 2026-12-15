@@ -28,6 +28,7 @@ async fn kepler_send(app: AppHandle, text: String, pictures: Option<Vec<String>>
     // Shrinking big pictures takes a moment: off the main thread.
     tauri::async_runtime::spawn_blocking(move || {
         let pictures = pictures::prepare(&app, &pictures.unwrap_or_default())?;
+        kepler::log(&app, kepler::Entry { pictures: pictures.paths.clone(), ..kepler::Entry::new("you", text.clone()) });
         app.state::<Kepler>().send(&app, pictures.content(&text))?;
         Ok(pictures.paths)
     })
@@ -42,8 +43,14 @@ fn kepler_answer(app: AppHandle, kepler: State<'_, Kepler>, request: String, all
 
 /// Kepler forgets the conversation so far (Claude Code's /clear).
 #[tauri::command]
-fn kepler_reset(kepler: State<'_, Kepler>) {
-    kepler.reset();
+fn kepler_reset(app: AppHandle, kepler: State<'_, Kepler>) {
+    kepler.fresh(&app);
+}
+
+/// Kepler's saved chat, to show after a restart.
+#[tauri::command]
+fn kepler_chat(app: AppHandle) -> Vec<kepler::Entry> {
+    kepler::chat(&app)
 }
 
 #[tauri::command]
@@ -483,6 +490,7 @@ pub fn run() {
             kepler_send,
             kepler_answer,
             kepler_reset,
+            kepler_chat,
             helper_job,
             settings_add_folder,
             kepler_stop,

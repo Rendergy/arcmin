@@ -21,7 +21,21 @@ enum Incoming {
     Created { project: crate::board::Project },
     Ask { request: String, label: String, detail: Option<String>, can_always: bool },
     Answered { request: String, text: String },
+    Note { text: String },
     Exit,
+}
+
+/// One line of Kepler's saved chat.
+#[derive(Deserialize, Clone)]
+struct Saved {
+    who: String,
+    text: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    pictures: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -34,6 +48,8 @@ enum Who {
     Created,
     /// Kepler asks the user's OK; the target is the question's id.
     Ask,
+    /// A line from Arcmin, like a fresh start.
+    Note,
 }
 
 /// One row of the conversation. Text is a signal so a reply can grow while it is written.
@@ -111,6 +127,45 @@ pub fn DashboardManager() -> impl IntoView {
         items.update(|v| v.push(Item { id, who, text, live, target, pictures, detail, can_always, answer }));
     };
     let push = move |who: Who, text: String, live: bool| push_for(who, text, live, String::new());
+
+    // The chat so far, saved by Arcmin, so it's still here after a restart.
+    leptos::task::spawn_local(async move {
+        let Ok(saved) = tauri::call::<_, Vec<Saved>>("kepler_chat", &()).await else { return };
+        // Anything said before the saved chat loaded stays after it.
+        let fresh = items.get_untracked();
+        items.set(Vec::new());
+        for e in saved {
+            match e.who.as_str() {
+                "you" => {
+                    push(Who::You, e.text, false);
+                    if let Some(last) = items.with_untracked(|v| v.last().copied()) {
+                        last.pictures.set_value(e.pictures.iter().map(|p| tauri::file_url(p)).collect());
+                    }
+                }
+                "kepler" => push(Who::Kepler, e.text, false),
+                "tool" => push(Who::Tool, e.text, false),
+                "problem" => push(Who::Problem, e.text, false),
+                "note" => push(Who::Note, e.text, false),
+                "created" => push_for(Who::Created, e.text, false, e.target.unwrap_or_default()),
+                "ask" => {
+                    push_for(Who::Ask, e.text, false, e.target.unwrap_or_default());
+                    if let Some(last) = items.with_untracked(|v| v.last().copied()) {
+                        last.detail.set_value(e.detail);
+                        // Questions from an earlier run can't be answered now; an answer below fills in.
+                        last.answer.set(Some("Not answered".into()));
+                    }
+                }
+                "answered" => {
+                    let request = e.target.unwrap_or_default();
+                    if let Some(item) = items.with_untracked(|v| v.iter().rev().find(|i| i.who == Who::Ask && i.target.get_value() == request).copied()) {
+                        item.answer.set(Some(e.text));
+                    }
+                }
+                _ => {}
+            }
+        }
+        items.update(|v| v.extend(fresh));
+    });
     let nav = use_context::<crate::Nav>();
     // The reply being written right now, if any.
     let live_reply = move || {
@@ -174,6 +229,10 @@ pub fn DashboardManager() -> impl IntoView {
                 if let Some(item) = items.with_untracked(|v| v.iter().rev().find(|i| i.who == Who::Ask && i.target.get_value() == request).copied()) {
                     item.answer.set(Some(text));
                 }
+            }
+            Incoming::Note { text } => {
+                settle();
+                push(Who::Note, text, false);
             }
             Incoming::Exit => {
                 settle();
@@ -350,6 +409,7 @@ pub fn DashboardManager() -> impl IntoView {
                             }
                             .into_any(),
                             Who::Problem => view! { <div class="bubble problem">{move || item.text.get()}</div> }.into_any(),
+                            Who::Note => view! { <div class="note-line">{move || item.text.get()}</div> }.into_any(),
                             Who::Ask => {
                                 let reply = move |allow: bool, always: bool| {
                                     let request = item.target.get_value();

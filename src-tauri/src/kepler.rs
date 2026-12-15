@@ -6,12 +6,12 @@
 //! 5-hour and weekly usage.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -97,7 +97,84 @@ pub enum Out {
     Ask { request: String, label: String, detail: Option<String>, can_always: bool },
     /// The user answered a question.
     Answered { request: String, text: String },
+    /// A line from Arcmin, like a fresh start.
+    Note { text: String },
     Exit,
+}
+
+/// One line of Kepler's saved chat (profiles/<id>/kepler/chat.jsonl), so it's there after a restart.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Entry {
+    /// you, kepler, tool, problem, created, ask, answered or note.
+    pub who: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// For created: the project's id. For ask and answered: the question's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
+}
+
+impl Entry {
+    pub fn new(who: &str, text: impl Into<String>) -> Self {
+        Entry { who: who.into(), text: text.into(), detail: None, target: None, pictures: Vec::new() }
+    }
+}
+
+fn kepler_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let profile = app.state::<Profiles>().current(app).ok_or("Please sign in first.")?;
+    let dir = profiles::profile_dir(app, &profile.id)?.join("kepler");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// The most lines of Kepler's chat Arcmin keeps.
+const KEEP: usize = 600;
+
+/// Add a line to Kepler's saved chat.
+pub fn log(app: &AppHandle, entry: Entry) {
+    let Ok(file) = kepler_dir(app).map(|d| d.join("chat.jsonl")) else { return };
+    let Ok(line) = serde_json::to_string(&entry) else { return };
+    // Now and then, drop the oldest lines so the file stays small.
+    if std::fs::metadata(&file).is_ok_and(|m| m.len() > 2_000_000) {
+        let lines: Vec<String> = std::fs::read_to_string(&file).unwrap_or_default().lines().map(str::to_string).collect();
+        let keep = lines[lines.len().saturating_sub(KEEP)..].join("\n");
+        let _ = std::fs::write(&file, keep + "\n");
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Kepler's saved chat, newest last.
+pub fn chat(app: &AppHandle) -> Vec<Entry> {
+    let Ok(file) = kepler_dir(app).map(|d| d.join("chat.jsonl")) else { return Vec::new() };
+    let all: Vec<Entry> = std::fs::read_to_string(file).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    all[all.len().saturating_sub(KEEP)..].to_vec()
+}
+
+/// Where Claude Code keeps things for a folder: its name with every other character turned into -.
+fn claude_key(folder: &Path) -> String {
+    folder.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+fn claude_home(app: &AppHandle) -> Option<PathBuf> {
+    let profile = app.state::<Profiles>().current(app)?;
+    profiles::claude_dir(app, &profile).or_else(|| app.path().home_dir().ok().map(|h| h.join(".claude")))
+}
+
+/// The memory Claude keeps when working from the user's home folder: Kepler uses it, and helpers
+/// share it, so everything the user has taught Claude applies in every project.
+pub fn main_memory(app: &AppHandle) -> Option<PathBuf> {
+    let home = app.path().home_dir().ok()?;
+    Some(claude_home(app)?.join("projects").join(claude_key(&home)).join("memory"))
+}
+
+/// Is a saved conversation still there to pick up, for work in this folder?
+fn conversation_exists(app: &AppHandle, folder: &Path, session: &str) -> bool {
+    claude_home(app).is_some_and(|c| c.join("projects").join(claude_key(folder)).join(format!("{session}.jsonl")).is_file())
 }
 
 /// How much of one usage window is used, in percent, and when it resets (Unix seconds).
@@ -178,14 +255,31 @@ impl Kepler {
             (true, false) => "You allowed it",
             (false, _) => "You said no",
         };
+        log(app, Entry { target: Some(request.to_string()), ..Entry::new("answered", text) });
         let _ = app.emit("kepler", Out::Answered { request: request.into(), text: text.into() });
         Ok(())
     }
 
-    fn set_session(&self, id: String) {
+    fn set_session(&self, app: &AppHandle, id: String) {
         if let Ok(mut inner) = self.inner.lock() {
-            inner.session = Some(id);
+            if inner.session.as_deref() != Some(id.as_str()) {
+                if let Ok(dir) = kepler_dir(app) {
+                    let _ = std::fs::write(dir.join("session.txt"), &id);
+                }
+                inner.session = Some(id);
+            }
         }
+    }
+
+    /// Kepler forgets the conversation so far (the chat stays on screen, with a note).
+    pub fn fresh(&self, app: &AppHandle) {
+        self.reset();
+        if let Ok(dir) = kepler_dir(app) {
+            let _ = std::fs::remove_file(dir.join("session.txt"));
+        }
+        let text = "Kepler starts fresh from here".to_string();
+        log(app, Entry::new("note", text.clone()));
+        let _ = app.emit("kepler", Out::Note { text });
     }
 }
 
@@ -269,12 +363,20 @@ fn start(app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
     cmd.args(["--disallowedTools", "AskUserQuestion"]);
     cmd.args(["--allowedTools", "mcp__arcmin", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "--mcp-config"]);
     cmd.arg(&config_file);
-    crate::settings::get(app).claude_args(&mut cmd, true);
+    crate::settings::get(app).claude_args(&mut cmd, true, None);
+    // Kepler works from the user's home folder, like Claude Code in a terminal.
+    let work_in = app.path().home_dir().unwrap_or(dir.clone());
+    // After a restart, pick up the saved conversation if it's still there.
+    if inner.session.is_none() {
+        inner.session = std::fs::read_to_string(dir.join("session.txt"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && conversation_exists(app, &work_in, s));
+    }
     if let Some(session) = &inner.session {
         cmd.args(["--resume", session]);
     }
-    // Kepler works from the user's home folder, like Claude Code in a terminal.
-    cmd.current_dir(app.path().home_dir().unwrap_or(dir));
+    cmd.current_dir(&work_in);
     let mut child = cmd.spawn().map_err(start_problem)?;
 
     let stdout = child.stdout.take().ok_or("no output from Claude Code")?;
@@ -312,7 +414,7 @@ fn handle(app: &AppHandle, event: &Value) {
     match event["type"].as_str().unwrap_or("") {
         "system" if event["subtype"] == "init" => {
             if let Some(id) = event["session_id"].as_str() {
-                app.state::<Kepler>().set_session(id.to_string());
+                app.state::<Kepler>().set_session(app, id.to_string());
             }
             emit(Out::Ready);
         }
@@ -336,6 +438,7 @@ fn handle(app: &AppHandle, event: &Value) {
                 match block["type"].as_str().unwrap_or("") {
                     "text" => {
                         if let Some(text) = block["text"].as_str() {
+                            log(app, Entry::new("kepler", text));
                             emit(Out::Text { text: text.to_string() });
                         }
                     }
@@ -347,9 +450,9 @@ fn handle(app: &AppHandle, event: &Value) {
                                 inner.creating.insert(id.to_string(), block["input"].clone());
                             }
                         }
-                        emit(Out::Tool {
-                            label: describe_tool(block["name"].as_str().unwrap_or("a tool"), &block["input"]),
-                        })
+                        let label = describe_tool(block["name"].as_str().unwrap_or("a tool"), &block["input"]);
+                        log(app, Entry::new("tool", label.clone()));
+                        emit(Out::Tool { label })
                     }
                     _ => {}
                 }
@@ -365,6 +468,7 @@ fn handle(app: &AppHandle, event: &Value) {
                 let input = app.state::<Kepler>().inner.lock().ok().and_then(|mut i| i.creating.remove(id));
                 if let Some(input) = input {
                     if let Some(project) = create_project(app, &input) {
+                        log(app, Entry { target: Some(project.id.clone()), ..Entry::new("created", project.name.clone()) });
                         emit(Out::Created { project });
                     }
                 }
@@ -381,6 +485,7 @@ fn handle(app: &AppHandle, event: &Value) {
             if let Ok(mut inner) = app.state::<Kepler>().inner.lock() {
                 inner.pending.insert(request.clone(), (req["input"].clone(), suggestions));
             }
+            log(app, Entry { detail: detail.clone(), target: Some(request.clone()), ..Entry::new("ask", label.clone()) });
             emit(Out::Ask { request, label, detail, can_always });
         }
         "result" => {
@@ -390,6 +495,9 @@ fn handle(app: &AppHandle, event: &Value) {
             refresh_usage(app);
             let is_error = event["is_error"].as_bool().unwrap_or(false);
             let text = if is_error { event["result"].as_str().map(str::to_string) } else { None };
+            if is_error {
+                log(app, Entry::new("problem", text.clone().unwrap_or_else(|| "Something went wrong.".into())));
+            }
             emit(Out::Done { is_error, text });
         }
         _ => {}

@@ -140,7 +140,8 @@ impl Settings {
     }
 
     /// Claude Code options for a helper (`kepler` false) or for Kepler.
-    pub fn claude_args(&self, cmd: &mut Command, kepler: bool) {
+    /// `memory`: the memory folder to use instead of the working folder's own.
+    pub fn claude_args(&self, cmd: &mut Command, kepler: bool, memory: Option<&std::path::Path>) {
         let (model, effort) = if kepler { (&self.kepler_model, &self.kepler_effort) } else { (&self.helper_model, &self.helper_effort) };
         if model != "default" {
             cmd.args(["--model", model]);
@@ -158,6 +159,9 @@ impl Settings {
         }
         if self.fast {
             extra.insert("fastMode".into(), true.into());
+        }
+        if let Some(memory) = memory {
+            extra.insert("autoMemoryDirectory".into(), memory.to_string_lossy().into_owned().into());
         }
         if !extra.is_empty() {
             cmd.args(["--settings", &serde_json::Value::Object(extra).to_string()]);

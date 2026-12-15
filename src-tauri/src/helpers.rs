@@ -611,7 +611,8 @@ impl Helpers {
             "--mcp-config",
         ]);
         cmd.arg(starchart::mcp_config(app, project_id, helper_id)?);
-        crate::settings::get(app).claude_args(&mut cmd, false);
+        // Helpers share the user's main memory, so what they've taught Claude applies here too.
+        crate::settings::get(app).claude_args(&mut cmd, false, kepler::main_memory(app).as_deref());
         cmd.arg("--append-system-prompt");
         cmd.arg(format!("{}{}", persona(&helper.name, &project, helper.specialty.as_deref(), copy.is_some()), crate::settings::get(app).notes_prompt()));
         if let Some(session) = &helper.session {
