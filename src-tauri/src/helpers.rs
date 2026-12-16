@@ -27,6 +27,17 @@ use crate::profiles::{self, Profiles};
 use crate::projects::Projects;
 use crate::starchart::{self, StarChart};
 
+/// Claude Code tools that have no use inside Arcmin (schedules, cloud sessions, its own worktrees and
+/// review screens). Every tool's description is read again at every step, so they're left out.
+const NOT_FOR_HELPERS: [&str; 14] = [
+    "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "PushNotification", "DesignSync", "EnterWorktree",
+    "ExitWorktree", "ReportFindings", "ListAgents", "SendToProject", "SendToProjectContext", "McpTaskCheck",
+];
+
+/// How long (in letters) Claude Code's list of skills may be. This short, it gives their names without
+/// the descriptions: a helper can still open any of them.
+const SKILL_LIST: &str = "4000";
+
 const NAMES: [&str; 64] = [
     "Mia", "Leo", "Ava", "Noah", "Zoe", "Eli", "Nora", "Theo", "Ivy", "Owen", "Ruby", "Finn", "Luna", "Kai", "Hazel",
     "Milo", "Iris", "Jude", "Cleo", "Arlo", "Maya", "Ezra", "Lena", "Silas", "Rosa", "Jonah", "Wren", "Felix", "Ada",
@@ -709,6 +720,9 @@ impl Helpers {
             "stdio",
             "--disallowedTools",
             "AskUserQuestion",
+        ]);
+        cmd.args(NOT_FOR_HELPERS);
+        cmd.args([
             "--allowedTools",
             "mcp__starchart",
             // They look up what similar projects look like before designing anything.
@@ -725,6 +739,7 @@ impl Helpers {
         if let Some(session) = &helper.session {
             cmd.args(["--resume", session]);
         }
+        cmd.env("SLASH_COMMAND_TOOL_CHAR_BUDGET", SKILL_LIST);
         cmd.current_dir(&work_in);
         let mut child = cmd.spawn().map_err(kepler::start_problem)?;
         let stdout = child.stdout.take().ok_or("no output from Claude Code")?;
