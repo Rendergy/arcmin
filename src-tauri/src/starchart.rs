@@ -248,7 +248,7 @@ impl System {
             }
         }
         if let Some(p) = self.active(me) {
-            out.push_str(&format!("\nYou're building {} right now. Call finish_planet when it works.\n", p.name));
+            out.push_str(&format!("\nYou're building {} right now. When it works, finish it with a planet-done block in your closing message.\n", p.name));
         }
         if !self.offer_suggestions {
             out.push_str("\nThe user turned rocket suggestions off for now.\n");
@@ -298,7 +298,7 @@ fn clean_color(c: &str) -> Option<String> {
 /// Check a claim; the problem in plain words if it can't be made.
 fn check_claim(system: &System, helper: &str, input: &Value) -> Result<(), String> {
     if let Some(p) = system.active(helper) {
-        return Err(format!("You're still building {}. Call finish_planet when it works, then claim the next one.", p.name));
+        return Err(format!("You're still building {}. When it works, finish it with a planet-done block in your closing message, then claim the next one.", p.name));
     }
     let name = text(input, "name", 40);
     if name.is_empty() {
@@ -486,7 +486,7 @@ impl StarChart {
 }
 
 /// The Claude Code settings that give a helper the Star Chart tools.
-pub fn mcp_config(app: &AppHandle, project: &str, helper: &str) -> Result<PathBuf, String> {
+pub fn mcp_config(app: &AppHandle, project: &str, helper: &str, roblox: bool) -> Result<PathBuf, String> {
     let file = system_file(app, project)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut config = json!({
@@ -499,8 +499,8 @@ pub fn mcp_config(app: &AppHandle, project: &str, helper: &str) -> Result<PathBu
         }
     });
     // Roblox Studio comes with its own connector: with it, helpers see and edit the open place
-    // directly in Studio.
-    if let Some(studio) = roblox_studio_connector() {
+    // directly in Studio. It's a lot to read at every step, so only Roblox projects get it.
+    if let Some(studio) = roblox_studio_connector().filter(|_| roblox) {
         config["mcpServers"]["Roblox_Studio"] = studio;
     }
     let path = file.with_file_name(format!("starchart-{helper}.json"));
@@ -538,11 +538,17 @@ try, that you can build and test in one go. When a feature is bigger than that (
 with accounts), split it and claim one part at a time, with part_of set to the planned feature's exact words: \
 for a shop, first the shelves and prices, then buying, then saving what they own. Each part must work by itself. \
 Don't split something small just to have more planets.
-- finish_planet: when the feature works, finish its planet with a one-line summary and how healthy the \
-whole project is now, 0 to 100 (does it run, does what's built work). Arcmin may start you a new conversation \
-after a planet, so also write handoff notes for yourself: they're what you'll remember. If the user asked for \
-more than this planet, or for a whole feature that still has parts to go, set carry_on. Then end your turn with your usual short message instead of claiming \
-another planet; with carry_on, Arcmin brings you straight back for the next one.
+  Claim in the same step as your first real work on it, not in a step of its own. Open the chart first only when \
+you have teammates or are choosing what to build yourself. A small change to something already built isn't a new planet.
+- Finishing a planet: when the feature works and you've tested it, end your closing message to the user with this \
+block (before any choices block). The user doesn't see it:
+<planet-done health=\"85\" carry-on=\"no\">
+One line: what the feature does now
+</planet-done>
+  health is how healthy the whole project is, 0 to 100 (does it run, does what's built work). carry-on is yes only \
+if the user already asked for more after this planet, like the other parts of the feature: then Arcmin brings you \
+straight back for it, so end your turn instead of claiming it now. When Arcmin has told you the conversation is \
+getting long, add handoff notes under the summary line.
 - suggest: when you have a real idea the user didn't ask for, offer it with suggest (one short idea and \
 why) instead of building it. It flies to the user on a rocket. Only build it if they say yes.
 - design_mockups: Arcmin shows the user pictures of how something could look, and they pick. Whenever you \
@@ -637,11 +643,14 @@ fn tools() -> Value {
         },
         {
             "name": "star_chart",
+            "_meta": { "anthropic/alwaysLoad": true },
             "description": "See the project's solar system: the star, its age, its habitability, and every planet (feature) with who is building it and whether it's finished.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "claim_planet",
+            // There from the start, so helpers don't spend a step looking it up.
+            "_meta": { "anthropic/alwaysLoad": true },
             "description": "Claim the feature you're about to build as your planet, and design the planet. Build one planet at a time.",
             "inputSchema": {
                 "type": "object",
@@ -656,20 +665,6 @@ fn tools() -> Value {
                     "habitable": { "type": "boolean", "description": "true if people spend time on it directly (a screen, a level), false if it works behind the scenes" }
                 },
                 "required": ["name", "feature", "type", "color", "distance", "gravity", "habitable"]
-            }
-        },
-        {
-            "name": "finish_planet",
-            "description": "Finish the planet you're building, once its feature works.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "summary": { "type": "string", "description": "One line: what the feature does now" },
-                    "habitability": { "type": "integer", "minimum": 0, "maximum": 100, "description": "How healthy the whole project is now: does it run, does what's built work" },
-                    "handoff": { "type": "string", "description": "Notes to yourself for a new conversation, under 400 words: what you built and in which files, how to run and test it, decisions made and why, what the user likes and dislikes, anything unfinished or waiting (like mockups), and what the user still wants next" },
-                    "carry_on": { "type": "boolean", "description": "true only if the user already asked for more after this planet, like the other parts of this feature; false if they should have a look first" }
-                },
-                "required": ["summary", "habitability", "handoff", "carry_on"]
             }
         },
         {
@@ -721,18 +716,12 @@ fn call(file: &Path, helper: &str, name: &str, input: &Value) -> Result<String, 
         "claim_planet" => {
             check_claim(&system, helper, input)?;
             Ok(format!(
-                "Claimed {}. It now orbits at distance {}. Build the feature, then call finish_planet.",
+                "Claimed {}. It now orbits at distance {}. Build the feature, then finish it with a planet-done block in your closing message.",
                 text(input, "name", 40),
                 input["distance"].as_u64().unwrap_or(5).clamp(1, 10)
             ))
         }
-        "finish_planet" => {
-            let p = system.active(helper).ok_or("You aren't building a planet right now.")?;
-            if text(input, "handoff", 6000).is_empty() {
-                return Err("Write your handoff notes too, then finish the planet.".into());
-            }
-            Ok(format!("{} is finished. Nice work. End your turn now with a short message to the user.", p.name))
-        }
+        "finish_planet" => Err("Finish a planet with a planet-done block in your closing message instead.".into()),
         "design_mockups" => {
             crate::mockups::check(input)?;
             let open = crate::mockups::read_all(&file.with_file_name("mockups"))

@@ -156,6 +156,64 @@ struct Run {
     replaced: Arc<AtomicBool>,
     /// They've been told their chat is getting long.
     nudged: bool,
+    /// They've been asked to write handoff notes with their next finished planet.
+    asked_notes: bool,
+    /// Whether they have the Roblox Studio tools.
+    roblox: bool,
+    /// The message they're writing right now, and how much of it the screen has.
+    writing: String,
+    shown: usize,
+}
+
+/// What a helper says about a planet they finished, from the planet-done block in their message.
+#[derive(Debug, PartialEq)]
+struct PlanetDone {
+    summary: String,
+    notes: String,
+    health: Option<u64>,
+    carry_on: bool,
+}
+
+const DONE_OPEN: &str = "<planet-done";
+const DONE_CLOSE: &str = "</planet-done>";
+
+/// Take the planet-done block out of a message: the text for the user, and what the block said.
+fn split_done(text: &str) -> (String, Option<PlanetDone>) {
+    let (mut shown, mut done, mut rest) = (String::new(), None, text);
+    while let Some(start) = rest.find(DONE_OPEN) {
+        shown.push_str(&rest[..start]);
+        let block = &rest[start..];
+        let end = block.find(DONE_CLOSE);
+        let inner = &block[..end.unwrap_or(block.len())];
+        rest = end.map(|e| &block[e + DONE_CLOSE.len()..]).unwrap_or("");
+        let Some((tag, body)) = inner.split_once('>') else { continue };
+        let value = |key: &str| tag.split(&format!("{key}=\"")).nth(1).and_then(|v| v.split('"').next()).map(str::trim);
+        let (summary, notes) = body.trim().split_once('\n').unwrap_or((body.trim(), ""));
+        done = Some(PlanetDone {
+            summary: summary.trim().to_string(),
+            notes: notes.trim().chars().take(6000).collect(),
+            health: value("health").and_then(|v| v.trim_end_matches('%').parse().ok()),
+            carry_on: value("carry-on").is_some_and(|v| v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true")),
+        });
+    }
+    shown.push_str(rest);
+    (shown.trim().to_string(), done)
+}
+
+/// How much of a message that's still being written can go on screen: up to a planet-done block, or
+/// the beginning of what may become one.
+fn showable(text: &str) -> &str {
+    if let Some(start) = text.find(DONE_OPEN) {
+        return &text[..start];
+    }
+    match text.rfind('<') {
+        Some(i) if DONE_OPEN.starts_with(&text[i..]) => &text[..i],
+        _ => text,
+    }
+}
+
+fn mentions_roblox(text: &str) -> bool {
+    text.to_lowercase().contains("roblox")
 }
 
 /// What a helper said when they finished a planet.
@@ -176,6 +234,11 @@ fn fresh_from() -> u64 {
 
 /// From here on (in tokens), a helper in the middle of a planet is reminded to wrap it up.
 const LONG_CHAT: u64 = 150_000;
+
+const ASK_NOTES: &str = "(From Arcmin, not the user: this conversation is getting long, so Arcmin may start you a new one after a \
+planet. From now on, whenever you finish a planet, add handoff notes for yourself in the planet-done block, under the summary \
+line and under 400 words: what's built and in which files, how to run and test it, decisions and why, what the user likes and \
+dislikes, anything unfinished or waiting, and what they still want next.)";
 
 const CARRY_ON: &str = "That planet is finished. Carry on with the next one the user asked for: look at the Star Chart, \
 claim it and build it. If everything they asked for is done, tell them so in a sentence or two instead.";
@@ -575,6 +638,15 @@ impl Helpers {
     pub fn send(&self, app: &AppHandle, project: &str, helper: &str, text: &str, pictures: &[String]) -> Result<(), String> {
         let pictures = crate::pictures::prepare(app, pictures)?;
         let handoff = self.fresh_after_planet(app, project, helper);
+        // The first time Roblox comes up, start them again (same conversation) with the Studio tools.
+        if mentions_roblox(text) {
+            let without = self.runs.lock().map_err(|_| "busy")?.get(helper).filter(|run| !run.busy && !run.roblox).map(|run| run.replaced.clone());
+            if let Some(replaced) = without {
+                replaced.store(true, Ordering::SeqCst);
+                self.kill(helper);
+                self.append(app, project, helper, Entry { who: "note".into(), text: "Roblox Studio tools are ready".into(), detail: None, request: None, pictures: Vec::new() });
+            }
+        }
         let alive = {
             let mut runs = self.runs.lock().map_err(|_| "busy")?;
             let alive = runs.get_mut(helper).is_some_and(|run| matches!(run.child.try_wait(), Ok(None)));
@@ -710,6 +782,14 @@ impl Helpers {
         };
         let work_in = copy.as_ref().map(|(_, c)| c.clone()).unwrap_or_else(|| PathBuf::from(&folder));
 
+        let roblox = {
+            let plan = format!("{} {} {}", project.name, project.brief.as_deref().unwrap_or(""), project.features.join(" "));
+            // A game with no plan yet may well be for Roblox.
+            (project.kind == crate::projects::Kind::Game && project.brief.is_none())
+                || mentions_roblox(&plan)
+                || self.chat(app, project_id, helper_id).is_ok_and(|c| c.entries.iter().any(|e| (e.who == "you" || e.who == "note") && mentions_roblox(&e.text)))
+        };
+
         let mut cmd = kepler::claude_command(app)?;
         cmd.args([
             "--permission-mode",
@@ -731,7 +811,7 @@ impl Helpers {
             "--chrome",
             "--mcp-config",
         ]);
-        cmd.arg(starchart::mcp_config(app, project_id, helper_id)?);
+        cmd.arg(starchart::mcp_config(app, project_id, helper_id, roblox)?);
         // Helpers share the user's main memory, so what they've taught Claude applies here too.
         crate::settings::get(app).claude_args(&mut cmd, false, kepler::main_memory(app).as_deref());
         cmd.arg("--append-system-prompt");
@@ -785,7 +865,7 @@ impl Helpers {
         self.runs
             .lock()
             .map_err(|_| "busy")?
-            .insert(helper_id.to_string(), Run { project: project_id.to_string(), child, stdin, busy: false, pending: HashMap::new(), chart: HashMap::new(), copy, clashes: 0, context: 0, finished: None, replaced, nudged: false });
+            .insert(helper_id.to_string(), Run { project: project_id.to_string(), child, stdin, busy: false, pending: HashMap::new(), chart: HashMap::new(), copy, clashes: 0, context: 0, finished: None, replaced, nudged: false, asked_notes: false, roblox, writing: String::new(), shown: 0 });
         Ok(())
     }
 
@@ -810,10 +890,26 @@ impl Helpers {
             "stream_event" => {
                 let e = &event["event"];
                 match e["type"].as_str().unwrap_or("") {
-                    "content_block_start" if e["content_block"]["type"] == "text" => emit(Out::TextStart),
+                    "content_block_start" if e["content_block"]["type"] == "text" => {
+                        if let Some(run) = self.runs.lock().ok().as_mut().and_then(|r| r.get_mut(helper)) {
+                            run.writing.clear();
+                            run.shown = 0;
+                        }
+                        emit(Out::TextStart)
+                    }
                     "content_block_delta" if e["delta"]["type"] == "text_delta" => {
                         if let Some(text) = e["delta"]["text"].as_str() {
-                            emit(Out::Delta { text: text.to_string() });
+                            // The planet-done block is for Arcmin, not the user.
+                            let new = self.runs.lock().ok().as_mut().and_then(|r| r.get_mut(helper)).map(|run| {
+                                run.writing.push_str(text);
+                                let ready = showable(&run.writing);
+                                let new = ready.get(run.shown..).unwrap_or("").to_string();
+                                run.shown = run.shown.max(ready.len());
+                                new
+                            });
+                            if let Some(text) = new.filter(|t| !t.is_empty()) {
+                                emit(Out::Delta { text });
+                            }
                         }
                     }
                     _ => {}
@@ -842,8 +938,14 @@ impl Helpers {
                     match block["type"].as_str().unwrap_or("") {
                         "text" => {
                             if let Some(text) = block["text"].as_str().filter(|t| !t.trim().is_empty()) {
-                                save("helper", text.to_string(), None, None);
-                                emit(Out::Text { text: text.to_string() });
+                                let (text, done) = split_done(text);
+                                if !text.is_empty() {
+                                    save("helper", text.clone(), None, None);
+                                }
+                                emit(Out::Text { text });
+                                if let Some(done) = done {
+                                    self.finish_planet(app, project, helper, name, done);
+                                }
                             }
                         }
                         "tool_use" if block["name"] == "ToolSearch" => {}
@@ -897,12 +999,6 @@ impl Helpers {
                         Some((tool, input)) => {
                             if let Some(run) = self.runs.lock().ok().as_mut().and_then(|r| r.get_mut(helper)) {
                                 match tool.as_str() {
-                                    "finish_planet" => {
-                                        run.finished = Some(Finished {
-                                            handoff: input["handoff"].as_str().unwrap_or("").trim().chars().take(6000).collect(),
-                                            carry_on: input["carry_on"].as_bool().unwrap_or(false),
-                                        })
-                                    }
                                     // Already on the next planet: those notes are out of date.
                                     "claim_planet" => run.finished = None,
                                     _ => {}
@@ -994,6 +1090,22 @@ one sentence what you fixed."
         self.send_from_arcmin(app, project, helper, text, &note)
     }
 
+    /// A helper's message said their planet is finished.
+    fn finish_planet(&self, app: &AppHandle, project: &str, helper: &str, name: &str, done: PlanetDone) {
+        let chart = app.state::<StarChart>();
+        if chart.building(app, project, helper).is_none() {
+            return;
+        }
+        let mut input = json!({ "summary": done.summary });
+        if let Some(health) = done.health {
+            input["habitability"] = health.into();
+        }
+        chart.apply(app, project, helper, name, "finish_planet", &input);
+        if let Some(run) = self.runs.lock().ok().as_mut().and_then(|r| r.get_mut(helper)) {
+            run.finished = Some(Finished { handoff: done.notes, carry_on: done.carry_on });
+        }
+    }
+
     /// A turn ended and the work is in. If it finished a planet, get ready for a new conversation, and
     /// send the helper on to the next planet when that's what the user asked for.
     fn planet_done(&self, app: &AppHandle, project: &str, helper: &str, name: &str, is_error: bool) {
@@ -1016,17 +1128,25 @@ one sentence what you fixed."
         if !crate::settings::get(app).fresh_planets {
             return None;
         }
-        let long = self.runs.lock().ok()?.get(helper).is_some_and(|run| !run.nudged && run.context >= LONG_CHAT);
+        let (long, ask) = {
+            let mut runs = self.runs.lock().ok()?;
+            let run = runs.get_mut(helper)?;
+            let ask = !run.asked_notes && run.context >= fresh_from() / 10 * 7;
+            run.asked_notes |= ask;
+            (!run.nudged && run.context >= LONG_CHAT, ask)
+        };
+        let notes = ask.then(|| ASK_NOTES.to_string());
         if !long {
-            return None;
+            return notes;
         }
-        let planet = app.state::<StarChart>().building(app, project, helper)?;
+        let Some(planet) = app.state::<StarChart>().building(app, project, helper) else { return notes };
         if let Some(run) = self.runs.lock().ok()?.get_mut(helper) {
             run.nudged = true;
         }
         Some(format!(
             "(From Arcmin, not the user: this conversation is getting long. At the next point where {planet} works and is tested, \
-finish it, and claim what's left as a new planet. Don't rush it or leave anything broken.)"
+finish it, and claim what's left as a new planet. Don't rush it or leave anything broken.){}",
+            notes.map(|n| format!("\n\n{n}")).unwrap_or_default()
         ))
     }
 
@@ -1254,6 +1374,32 @@ mod tests {
     fn long_messages_are_cut_without_breaking_letters() {
         let talk = recent_talk(&[said("you", &"é".repeat(2000))], "Mia");
         assert!(talk.ends_with("[...]") && talk.chars().count() < 1600);
+    }
+
+    #[test]
+    fn planet_done_blocks_are_read_and_hidden() {
+        let text = "It works!\n\n<planet-done health=\"85\" carry-on=\"yes\">\nA shop with hats\nFiles: shop.js\nNext: sounds\n</planet-done>";
+        let (shown, done) = split_done(text);
+        let done = done.unwrap();
+        assert_eq!(shown, "It works!");
+        assert_eq!((done.summary.as_str(), done.notes.as_str()), ("A shop with hats", "Files: shop.js\nNext: sounds"));
+        assert_eq!((done.health, done.carry_on), (Some(85), true));
+    }
+
+    #[test]
+    fn choices_after_a_planet_done_block_stay() {
+        let (shown, done) = split_done("Done.\n<planet-done health=\"90\" carry-on=\"no\">\nA menu\n</planet-done>\n<choices>\n- Yes\n- No\n</choices>");
+        assert!(shown.starts_with("Done.") && shown.ends_with("</choices>") && !shown.contains("planet-done"));
+        assert!(!done.unwrap().carry_on);
+        assert_eq!(split_done("No block, 1 < 2"), ("No block, 1 < 2".to_string(), None));
+    }
+
+    #[test]
+    fn half_written_blocks_stay_off_screen() {
+        assert_eq!(showable("Done!\n<planet-d"), "Done!\n");
+        assert_eq!(showable("Done!\n<planet-done health=\"8"), "Done!\n");
+        assert_eq!(showable("1 < 2"), "1 < 2");
+        assert_eq!(showable("Pick <choices>"), "Pick <choices>");
     }
 
     #[test]
