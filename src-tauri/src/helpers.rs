@@ -143,6 +143,8 @@ struct Run {
     finished: Option<Finished>,
     /// Set when Arcmin swaps this run for a new one: its ending is then not news.
     replaced: Arc<AtomicBool>,
+    /// They've been told their chat is getting long.
+    nudged: bool,
 }
 
 /// What a helper said when they finished a planet.
@@ -160,6 +162,9 @@ const FRESH_FROM: u64 = 100_000;
 fn fresh_from() -> u64 {
     std::env::var("ARCMIN_FRESH_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(FRESH_FROM)
 }
+
+/// From here on (in tokens), a helper in the middle of a planet is reminded to wrap it up.
+const LONG_CHAT: u64 = 150_000;
 
 const CARRY_ON: &str = "That planet is finished. Carry on with the next one the user asked for: look at the Star Chart, \
 claim it and build it. If everything they asked for is done, tell them so in a sentence or two instead.";
@@ -581,6 +586,9 @@ impl Helpers {
         if let Some(handoff) = &handoff {
             sent = format!("{sent}\n\n{handoff}");
         }
+        if let Some(nudge) = self.long_chat(app, project, helper) {
+            sent = format!("{sent}\n\n{nudge}");
+        }
         if !pictures.paths.is_empty() {
             sent = format!("{sent}\n\n(From Arcmin, not the user: the pictures above are saved at {}.)", pictures.paths.join(" and "));
         }
@@ -626,6 +634,9 @@ impl Helpers {
             }
             if let Some(handoff) = &handoff {
                 text = format!("{text}\n\n{handoff}");
+            }
+            if let Some(nudge) = self.long_chat(app, project, helper) {
+                text = format!("{text}\n\n{nudge}");
             }
         }
         self.write(helper, &json!({ "type": "user", "message": { "role": "user", "content": text } }))?;
@@ -759,7 +770,7 @@ impl Helpers {
         self.runs
             .lock()
             .map_err(|_| "busy")?
-            .insert(helper_id.to_string(), Run { project: project_id.to_string(), child, stdin, busy: false, pending: HashMap::new(), chart: HashMap::new(), copy, clashes: 0, context: 0, finished: None, replaced });
+            .insert(helper_id.to_string(), Run { project: project_id.to_string(), child, stdin, busy: false, pending: HashMap::new(), chart: HashMap::new(), copy, clashes: 0, context: 0, finished: None, replaced, nudged: false });
         Ok(())
     }
 
@@ -983,6 +994,25 @@ one sentence what you fixed."
         if finished.carry_on && !is_error {
             let _ = self.send_from_arcmin(app, project, helper, CARRY_ON, &format!("{name} is moving on to the next planet"));
         }
+    }
+
+    /// Once per run: a reminder for a helper whose chat got long in the middle of a planet.
+    fn long_chat(&self, app: &AppHandle, project: &str, helper: &str) -> Option<String> {
+        if !crate::settings::get(app).fresh_planets {
+            return None;
+        }
+        let long = self.runs.lock().ok()?.get(helper).is_some_and(|run| !run.nudged && run.context >= LONG_CHAT);
+        if !long {
+            return None;
+        }
+        let planet = app.state::<StarChart>().building(app, project, helper)?;
+        if let Some(run) = self.runs.lock().ok()?.get_mut(helper) {
+            run.nudged = true;
+        }
+        Some(format!(
+            "(From Arcmin, not the user: this conversation is getting long. At the next point where {planet} works and is tested, \
+finish it, and claim what's left as a new planet. Don't rush it or leave anything broken.)"
+        ))
     }
 
     fn set_handoff(&self, app: &AppHandle, project: &str, helper: &str, handoff: Option<String>) {

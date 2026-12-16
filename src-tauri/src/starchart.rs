@@ -73,6 +73,9 @@ pub struct Planet {
     pub name: String,
     /// The feature it stands for, in plain words.
     pub feature: String,
+    /// The planned feature this is one part of, when a big one was split up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
     /// rocky, ocean, gas, ice, lava, desert, ringed or crystal.
     pub kind: String,
     /// A color like #7fd4ff.
@@ -89,6 +92,12 @@ pub struct Planet {
     #[serde(default)]
     pub summary: Option<String>,
     pub created: u64,
+}
+
+impl Planet {
+    fn is_part_of(&self, feature: &str) -> bool {
+        self.part_of.as_deref().is_some_and(|f| f.trim().eq_ignore_ascii_case(feature.trim()))
+    }
 }
 
 /// An idea a helper offered, flown in on a rocket.
@@ -208,12 +217,27 @@ impl System {
         let open: Vec<&String> = self
             .features
             .iter()
-            .filter(|f| !self.planets.iter().any(|p| p.feature.eq_ignore_ascii_case(f) || f.to_lowercase().contains(&p.name.to_lowercase())))
+            .filter(|f| !self.planets.iter().any(|p| p.is_part_of(f) || p.feature.eq_ignore_ascii_case(f) || f.to_lowercase().contains(&p.name.to_lowercase())))
             .collect();
         if !open.is_empty() {
             out.push_str("\nPlanned features nobody has claimed yet (from the plan made with the user):\n");
             for f in open {
                 out.push_str(&format!("- {f}\n"));
+            }
+        }
+        let split: Vec<(&String, Vec<String>)> = self
+            .features
+            .iter()
+            .map(|f| {
+                let parts = self.planets.iter().filter(|p| p.is_part_of(f));
+                (f, parts.map(|p| format!("{} ({})", p.name, if p.done { "finished" } else { "being built" })).collect::<Vec<_>>())
+            })
+            .filter(|(_, parts)| !parts.is_empty())
+            .collect();
+        if !split.is_empty() {
+            out.push_str("\nPlanned features being built in parts (if something is still missing from one, claim it as another part):\n");
+            for (f, parts) in split {
+                out.push_str(&format!("- {f}: {}\n", parts.join(", ")));
             }
         }
         if !team.is_empty() {
@@ -314,6 +338,12 @@ impl StarChart {
         Ok(SystemView { system, habitability })
     }
 
+    /// The planet a helper is building right now.
+    pub fn building(&self, app: &AppHandle, project: &str, helper: &str) -> Option<String> {
+        let _g = self.lock.lock().ok()?;
+        read(&system_file(app, project).ok()?)?.active(helper).map(|p| p.name.clone())
+    }
+
     fn edit<R>(&self, app: &AppHandle, project: &str, f: impl FnOnce(&mut System) -> R) -> Result<R, String> {
         let _g = self.lock.lock().map_err(|_| "busy")?;
         let file = system_file(app, project)?;
@@ -348,6 +378,7 @@ impl StarChart {
                     builder: builder.to_string(),
                     name: text(input, "name", 40),
                     feature: text(input, "feature", 200),
+                    part_of: Some(text(input, "part_of", 200)).filter(|f| !f.is_empty()),
                     kind: if KINDS.contains(&kind.as_str()) { kind } else { "rocky".into() },
                     color: clean_color(input["color"].as_str().unwrap_or("")).unwrap_or_else(|| "#8fb8ff".into()),
                     distance: input["distance"].as_u64().unwrap_or(5).clamp(1, 10) as u8,
@@ -502,11 +533,15 @@ claim it. You choose what to build next yourself when the user leaves it open, a
 planet yourself, in your own taste, to fit the feature: its name, type, color, distance from the star \
 (1 close in for core features, 10 far out for extras), gravity, and whether it's habitable (people spend \
 time on it directly, like a screen or a level) or not (it works behind the scenes). Don't claim a planet \
-another helper is already building, and build one at a time.
+another helper is already building, and build one at a time. Keep planets small: one piece the user can see or \
+try, that you can build and test in one go. When a feature is bigger than that (a shop, a level, a whole page \
+with accounts), split it and claim one part at a time, with part_of set to the planned feature's exact words: \
+for a shop, first the shelves and prices, then buying, then saving what they own. Each part must work by itself. \
+Don't split something small just to have more planets.
 - finish_planet: when the feature works, finish its planet with a one-line summary and how healthy the \
 whole project is now, 0 to 100 (does it run, does what's built work). Arcmin may start you a new conversation \
 after a planet, so also write handoff notes for yourself: they're what you'll remember. If the user asked for \
-more than this planet, set carry_on. Then end your turn with your usual short message instead of claiming \
+more than this planet, or for a whole feature that still has parts to go, set carry_on. Then end your turn with your usual short message instead of claiming \
 another planet; with carry_on, Arcmin brings you straight back for the next one.
 - suggest: when you have a real idea the user didn't ask for, offer it with suggest (one short idea and \
 why) instead of building it. It flies to the user on a rocket. Only build it if they say yes.
@@ -612,7 +647,8 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "The planet's name, one or two words, your choice" },
-                    "feature": { "type": "string", "description": "The feature it stands for, in plain words" },
+                    "feature": { "type": "string", "description": "The feature it stands for, or the one part of it you're building now, in plain words" },
+                    "part_of": { "type": "string", "description": "Only when this is one part of a bigger planned feature: that feature's exact words from the chart" },
                     "type": { "type": "string", "enum": KINDS },
                     "color": { "type": "string", "description": "Its main color as a hex code, like #7fd4ff" },
                     "distance": { "type": "integer", "minimum": 1, "maximum": 10, "description": "1 orbits close to the star (core features), 10 far out (extras)" },
@@ -631,7 +667,7 @@ fn tools() -> Value {
                     "summary": { "type": "string", "description": "One line: what the feature does now" },
                     "habitability": { "type": "integer", "minimum": 0, "maximum": 100, "description": "How healthy the whole project is now: does it run, does what's built work" },
                     "handoff": { "type": "string", "description": "Notes to yourself for a new conversation, under 400 words: what you built and in which files, how to run and test it, decisions made and why, what the user likes and dislikes, anything unfinished or waiting (like mockups), and what the user still wants next" },
-                    "carry_on": { "type": "boolean", "description": "true only if the user already asked for more planets after this one; false if they should have a look first" }
+                    "carry_on": { "type": "boolean", "description": "true only if the user already asked for more after this planet, like the other parts of this feature; false if they should have a look first" }
                 },
                 "required": ["summary", "habitability", "handoff", "carry_on"]
             }
@@ -828,5 +864,20 @@ mod guide_tests {
         let guide = without_mockups(GUIDE);
         assert!(!guide.contains("design_mockups") && !guide.contains("Design Mockups"));
         assert!(guide.contains("- suggest:") && guide.contains("- set_specialty:"));
+    }
+
+    #[test]
+    fn parts_stay_under_their_planned_feature() {
+        let mut system = System::new(1);
+        system.features = vec!["Shop".into(), "Music".into()];
+        let planet = json!({
+            "id": "p1", "helper": "h1", "builder": "Mia", "name": "Shelves", "feature": "Shelves and prices", "part_of": "shop",
+            "kind": "rocky", "color": "#ffffff", "distance": 2, "gravity": "low", "habitable": true, "done": true, "created": 1
+        });
+        system.planets.push(serde_json::from_value(planet).unwrap());
+        let chart = system.describe("h1", &[]);
+        assert!(chart.contains("- Shop: Shelves (finished)"));
+        let unclaimed = chart.split("nobody has claimed yet").nth(1).unwrap().split("being built in parts").next().unwrap();
+        assert!(unclaimed.contains("- Music") && !unclaimed.contains("- Shop"));
     }
 }
