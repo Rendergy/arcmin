@@ -22,6 +22,8 @@ pub struct Settings {
     #[serde(default)]
     pub compact_at: String,
     #[serde(default)]
+    pub fresh_planets: bool,
+    #[serde(default)]
     pub projects_folder_shown: String,
     #[serde(default)]
     pub kepler_trust: String,
@@ -81,11 +83,16 @@ const TRUST: [(&str, &str, &str); 3] = [
 ];
 
 const COMPACT: [(&str, &str, &str); 5] = [
-    ("200k", "200k", "Condenses often, so chats stay light and quick"),
-    ("400k", "400k", "Condenses once a chat gets long. A good balance"),
+    ("200k", "200k", "Keeps chats light and quick. A good balance"),
+    ("400k", "400k", "Condenses once a chat gets long"),
     ("600k", "600k", "Keeps more of the chat word for word before condensing"),
     ("800k", "800k", "Condenses rarely. Long chats use more of your limits"),
     ("auto", "Claude's pick", "Whatever Claude Code would do on its own"),
+];
+
+const FRESH: [(&str, &str, &str); 2] = [
+    ("on", "Fresh chat", "After a planet, a long chat starts over from the helper's own notes. Made to use less of your limits"),
+    ("off", "Same chat", "Helpers keep one long chat going from planet to planet"),
 ];
 
 const STYLES: [(&str, &str, &str); 3] = [
@@ -264,6 +271,12 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                             options=&COMPACT
                             value=field(|s| s.compact_at.clone())
                             on_pick=pick(|s, v| s.compact_at = v)
+                        />
+                        <Choice
+                            label="After finishing a planet"
+                            options=&FRESH
+                            value=Signal::derive(move || settings.with(|s| s.as_ref().map(|s| yes_no(s.fresh_planets)).unwrap_or_default()))
+                            on_pick=pick(|s, v| s.fresh_planets = v == "on")
                         />
                         <Choice label="How they talk" options=&STYLES value=field(|s| s.output_style.clone()) on_pick=pick(|s, v| s.output_style = v) />
                         <Choice label="New projects start with" options=&TRUST value=field(|s| s.default_trust.clone()) on_pick=pick(|s, v| s.default_trust = v) />

@@ -37,6 +37,8 @@ pub struct Settings {
     /// How long a chat gets before Claude condenses its history: "200k", "400k", "600k",
     /// "800k" tokens, or "auto" for Claude Code's own choice.
     pub compact_at: String,
+    /// After finishing a planet, a helper with a long chat starts a new one from their own notes.
+    pub fresh_planets: bool,
     /// How helpers talk while they work: Claude Code's output style ("default", "Explanatory" or "Learning").
     pub output_style: String,
     /// Fast mode: quicker answers on Opus, using the user's limits faster.
@@ -62,7 +64,8 @@ impl Default for Settings {
             own_connectors: true,
             motion: "full".into(),
             projects_folder: None,
-            compact_at: "400k".into(),
+            compact_at: "200k".into(),
+            fresh_planets: true,
             output_style: "default".into(),
             fast: false,
             notes: String::new(),
@@ -90,7 +93,7 @@ impl Settings {
             }
         }
         if !COMPACT.iter().any(|(k, _)| *k == self.compact_at) {
-            self.compact_at = "400k".into();
+            self.compact_at = "200k".into();
         }
         if self.motion != "less" {
             self.motion = "full".into();

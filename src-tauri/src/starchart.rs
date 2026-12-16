@@ -504,7 +504,10 @@ planet yourself, in your own taste, to fit the feature: its name, type, color, d
 time on it directly, like a screen or a level) or not (it works behind the scenes). Don't claim a planet \
 another helper is already building, and build one at a time.
 - finish_planet: when the feature works, finish its planet with a one-line summary and how healthy the \
-whole project is now, 0 to 100 (does it run, does what's built work).
+whole project is now, 0 to 100 (does it run, does what's built work). Arcmin may start you a new conversation \
+after a planet, so also write handoff notes for yourself: they're what you'll remember. If the user asked for \
+more than this planet, set carry_on. Then end your turn with your usual short message instead of claiming \
+another planet; with carry_on, Arcmin brings you straight back for the next one.
 - suggest: when you have a real idea the user didn't ask for, offer it with suggest (one short idea and \
 why) instead of building it. It flies to the user on a rocket. Only build it if they say yes.
 - design_mockups: Arcmin shows the user pictures of how something could look, and they pick. Whenever you \
@@ -626,9 +629,11 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "summary": { "type": "string", "description": "One line: what the feature does now" },
-                    "habitability": { "type": "integer", "minimum": 0, "maximum": 100, "description": "How healthy the whole project is now: does it run, does what's built work" }
+                    "habitability": { "type": "integer", "minimum": 0, "maximum": 100, "description": "How healthy the whole project is now: does it run, does what's built work" },
+                    "handoff": { "type": "string", "description": "Notes to yourself for a new conversation, under 400 words: what you built and in which files, how to run and test it, decisions made and why, what the user likes and dislikes, anything unfinished or waiting (like mockups), and what the user still wants next" },
+                    "carry_on": { "type": "boolean", "description": "true only if the user already asked for more planets after this one; false if they should have a look first" }
                 },
-                "required": ["summary", "habitability"]
+                "required": ["summary", "habitability", "handoff", "carry_on"]
             }
         },
         {
@@ -687,7 +692,10 @@ fn call(file: &Path, helper: &str, name: &str, input: &Value) -> Result<String, 
         }
         "finish_planet" => {
             let p = system.active(helper).ok_or("You aren't building a planet right now.")?;
-            Ok(format!("{} is finished. Nice work.", p.name))
+            if text(input, "handoff", 6000).is_empty() {
+                return Err("Write your handoff notes too, then finish the planet.".into());
+            }
+            Ok(format!("{} is finished. Nice work. End your turn now with a short message to the user.", p.name))
         }
         "design_mockups" => {
             crate::mockups::check(input)?;
