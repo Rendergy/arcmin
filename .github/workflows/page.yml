@@ -1,0 +1,35 @@
+# Puts the download page (the site folder, with the logo and typeface from assets) on GitHub Pages.
+# Start it by hand from the Actions tab. Pages must be turned on for the repo first, with
+# "GitHub Actions" as the source.
+name: Publish the download page
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.put.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gather the page
+        run: |
+          mkdir -p ready/fonts
+          cp site/index.html ready/
+          cp assets/arcmin-logo.svg ready/
+          cp assets/fonts/Outfit.woff2 assets/fonts/OFL.txt ready/fonts/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ready
+      - id: put
+        uses: actions/deploy-pages@v4
