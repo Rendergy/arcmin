@@ -23,7 +23,7 @@ jobs:
           rustup target add wasm32-unknown-unknown
           mkdir -p "$RUNNER_TEMP/tools"
           curl -fsSL -o "$RUNNER_TEMP/trunk.zip" "https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION/trunk-x86_64-pc-windows-msvc.zip"
-          unzip -q "$RUNNER_TEMP/trunk.zip" -d "$RUNNER_TEMP/tools"
+          7z x "$RUNNER_TEMP/trunk.zip" -o"$RUNNER_TEMP/tools" -y > /dev/null
           cygpath -w "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - name: Build
         shell: bash
