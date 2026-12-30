@@ -101,6 +101,19 @@ pub struct Chat {
     pub entries: Vec<Entry>,
     pub open: Vec<String>,
     pub working: bool,
+    /// How many older lines were left out (the screen only asks for the newest ones).
+    pub earlier: usize,
+}
+
+impl Chat {
+    /// Keep only the newest `last` lines. A long conversation would otherwise fill the window
+    /// with thousands of rows and slow all of Arcmin down.
+    pub fn newest(mut self, last: usize) -> Chat {
+        let cut = self.entries.len().saturating_sub(last);
+        self.entries.drain(..cut);
+        self.earlier += cut;
+        self
+    }
 }
 
 /// One thing for the screen, sent as the `helper` event.
@@ -589,6 +602,7 @@ impl Helpers {
             entries,
             open: run.map(|r| r.pending.keys().cloned().collect()).unwrap_or_default(),
             working: run.is_some_and(|r| r.busy),
+            earlier: 0,
         })
     }
 
@@ -1358,6 +1372,17 @@ mod tests {
 
     fn said(who: &str, text: &str) -> Entry {
         Entry { who: who.into(), text: text.into(), detail: None, request: None, pictures: Vec::new() }
+    }
+
+    #[test]
+    fn a_long_chat_shows_only_its_newest_lines() {
+        let whole = || Chat { entries: (0..10).map(|n| said("tool", &format!("step {n}"))).collect(), open: Vec::new(), working: false, earlier: 0 };
+        let chat = whole().newest(3);
+        assert_eq!(chat.earlier, 7);
+        assert_eq!(chat.entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["step 7", "step 8", "step 9"]);
+        // A short chat is shown whole.
+        let chat = whole().newest(300);
+        assert_eq!((chat.entries.len(), chat.earlier), (10, 0));
     }
 
     #[test]

@@ -148,6 +148,7 @@ pub fn DashboardManager() -> impl IntoView {
     let tray = crate::attach::Tray::new();
     let next_id = StoredValue::new(0usize);
     let list_ref = NodeRef::<html::Div>::new();
+    let follow = crate::follow::Follow::new();
     let input_ref = NodeRef::<html::Textarea>::new();
 
     // Rows are created under this component, not under whatever button was clicked (a starter
@@ -322,7 +323,7 @@ pub fn DashboardManager() -> impl IntoView {
             }
     });
 
-    // Keep the newest message in view.
+    // Keep the newest message in view, unless they have scrolled up to read.
     Effect::new(move |_| {
         items.with(|v| {
             if let Some(last) = v.last() {
@@ -331,7 +332,7 @@ pub fn DashboardManager() -> impl IntoView {
         });
         busy.track();
         if let Some(list) = list_ref.get() {
-            list.set_scroll_top(list.scroll_height());
+            follow.latest(&list);
         }
     });
 
@@ -342,6 +343,7 @@ pub fn DashboardManager() -> impl IntoView {
             return;
         }
         let pictures = tray.take();
+        follow.resume();
         push(Who::You, text.clone(), false);
         if let Some(last) = items.with_untracked(|v| v.last().copied()) {
             last.pictures.set_value(pictures.clone());
@@ -469,7 +471,28 @@ pub fn DashboardManager() -> impl IntoView {
                     </Show>
                 </header>
 
-                <div class="conversation" node_ref=list_ref on:click=on_click>
+                <div
+                    class="conversation"
+                    node_ref=list_ref
+                    on:click=on_click
+                    on:scroll=move |_| {
+                        if let Some(list) = list_ref.get_untracked() {
+                            follow.scrolled(&list);
+                        }
+                    }
+                    on:wheel=move |ev| {
+                        if ev.delta_y() < 0.0 {
+                            follow.reached();
+                        }
+                    }
+                    on:touchstart=move |_| follow.reached()
+                    on:pointerdown=move |ev| {
+                        // A press on the list itself, not on a message in it, is the scrollbar.
+                        if ev.target() == ev.current_target() {
+                            follow.reached();
+                        }
+                    }
+                >
                     <Show when=move || items.with(|v| v.is_empty())>
                         <div class="welcome">
                             <h2>"Hi, I'm Kepler."</h2>
@@ -607,6 +630,7 @@ pub fn DashboardManager() -> impl IntoView {
                             }}
                         </div>
                     </Show>
+                    {follow.button(list_ref)}
                 </div>
 
                 <crate::attach::TrayView tray=tray />

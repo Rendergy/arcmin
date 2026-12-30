@@ -5,6 +5,8 @@
 use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use leptos::html;
 use leptos::prelude::*;
@@ -83,13 +85,19 @@ pub fn Sky() -> impl IntoView {
     let canvas_ref = NodeRef::<html::Canvas>::new();
     let cloud_refs: [NodeRef<html::Div>; 4] = std::array::from_fn(|_| NodeRef::new());
     let started = StoredValue::new(false);
+    // Set when the sky leaves the screen (the still background took its place), so its loop ends.
+    let gone = Arc::new(AtomicBool::new(false));
+    {
+        let gone = gone.clone();
+        on_cleanup(move || gone.store(true, Ordering::Relaxed));
+    }
 
     Effect::new(move |_| {
         let (Some(sky), Some(canvas)) = (sky_ref.get(), canvas_ref.get()) else { return };
         let clouds: Vec<_> = cloud_refs.iter().filter_map(|r| r.get()).collect();
         if clouds.len() == CLOUDS.len() && !started.get_value() {
             started.set_value(true);
-            animate(sky, canvas, clouds);
+            animate(sky, canvas, clouds, gone.clone());
         }
     });
 
@@ -122,7 +130,7 @@ fn window_size() -> (f64, f64) {
 
 /// Every frame: ease each nebula cloud toward the mouse, stir it brighter while the mouse moves,
 /// shift the aurora a little the other way for depth, and draw the stars.
-fn animate(sky: web_sys::HtmlDivElement, canvas: web_sys::HtmlCanvasElement, clouds: Vec<web_sys::HtmlDivElement>) {
+fn animate(sky: web_sys::HtmlDivElement, canvas: web_sys::HtmlCanvasElement, clouds: Vec<web_sys::HtmlDivElement>, gone: Arc<AtomicBool>) {
     let Some(win) = web_sys::window() else { return };
     let Some(ctx) = canvas
         .get_context("2d")
@@ -172,6 +180,11 @@ fn animate(sky: web_sys::HtmlDivElement, canvas: web_sys::HtmlCanvasElement, clo
     let next = frame.clone();
     let mut drawn = 0.0_f64;
     *frame.borrow_mut() = Some(Closure::new(move |time: f64| {
+        if gone.load(Ordering::Relaxed) {
+            // The sky closed: let the loop, the stars and the canvas go.
+            next.borrow_mut().take();
+            return;
+        }
         if !crate::pace::due(&mut drawn, time) {
             if let Some(cb) = next.borrow().as_ref() {
                 let _ = web_sys::window().unwrap().request_animation_frame(cb.as_ref().unchecked_ref());

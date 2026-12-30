@@ -181,12 +181,7 @@ impl System {
 
     /// The chart as text, for helpers. `team` is every helper's (id, name, specialty).
     fn describe(&self, me: &str, team: &[(String, String, Option<String>)]) -> String {
-        let mut out = format!(
-            "Star: {}\nAge: {} orbits\nHabitability: {}%\n",
-            self.star.label(),
-            self.orbits,
-            self.habitability()
-        );
+        let mut out = format!("Star: {}\nAge: {} orbits\n", self.star.label(), self.orbits);
         if self.planets.is_empty() {
             out.push_str("\nNo planets yet. Claim the first one with claim_planet before you start building a feature.\n");
         } else {
@@ -273,6 +268,21 @@ fn nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
 }
 
+/// Stir a number so every digit of it changes from one value to the next (SplitMix64).
+fn stir(n: u64) -> u64 {
+    let mut z = n.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_1A85);
+    z ^ (z >> 31)
+}
+
+/// The number a new solar system grows from. The clock alone won't do: Windows counts time in
+/// steps of 100, so its last two digits never change and every project rolled the same star.
+/// Kept under 2^52 so the window can read it exactly.
+fn fresh_seed() -> u64 {
+    stir(nanos() as u64) % (1u64 << 52)
+}
+
 fn read(file: &Path) -> Option<System> {
     std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok())
 }
@@ -328,7 +338,7 @@ impl StarChart {
         let system = match read(&file) {
             Some(s) => s,
             None => {
-                let mut s = System::new((nanos() % (1u128 << 52)) as u64);
+                let mut s = System::new(fresh_seed());
                 s.offer_suggestions = crate::settings::get(app).suggestions;
                 let _ = std::fs::write(&file, serde_json::to_string_pretty(&s).unwrap_or_default());
                 s
@@ -347,7 +357,7 @@ impl StarChart {
     fn edit<R>(&self, app: &AppHandle, project: &str, f: impl FnOnce(&mut System) -> R) -> Result<R, String> {
         let _g = self.lock.lock().map_err(|_| "busy")?;
         let file = system_file(app, project)?;
-        let mut system = read(&file).unwrap_or_else(|| System::new((nanos() % (1u128 << 52)) as u64));
+        let mut system = read(&file).unwrap_or_else(|| System::new(fresh_seed()));
         let out = f(&mut system);
         std::fs::write(&file, serde_json::to_string_pretty(&system).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let _ = app.emit("system", json!({ "project": project }));
@@ -529,8 +539,10 @@ const GUIDE: &str = "Arcmin draws this project as a solar system, and you help b
 tools (starchart):
 - star_chart shows the system: its star, its age, and every planet with who is building it.
 - claim_planet: each feature is a planet. Before you start building a new feature, look at the chart and \
-claim it. You choose what to build next yourself when the user leaves it open, and you design the \
-planet yourself, in your own taste, to fit the feature: its name, type, color, distance from the star \
+claim it. You choose what to build next yourself when the user leaves it open. Name the planet after the \
+task itself, in 2 to 4 plain words the user would use for it, like \"Shop shelves\" or \"Save and load\": \
+never an invented or space-sounding name, because the name is how the user finds their work. Its look is \
+yours to design, in your own taste, to fit the feature: its type, color, distance from the star \
 (1 close in for core features, 10 far out for extras), gravity, and whether it's habitable (people spend \
 time on it directly, like a screen or a level) or not (it works behind the scenes). Don't claim a planet \
 another helper is already building, and build one at a time. Keep planets small: one piece the user can see or \
@@ -542,15 +554,19 @@ Don't split something small just to have more planets.
 you have teammates or are choosing what to build yourself. A small change to something already built isn't a new planet.
 - Finishing a planet: when the feature works and you've tested it, end your closing message to the user with this \
 block (before any choices block). The user doesn't see it:
-<planet-done health=\"85\" carry-on=\"no\">
+<planet-done carry-on=\"no\">
 One line: what the feature does now
 </planet-done>
-  health is how healthy the whole project is, 0 to 100 (does it run, does what's built work). carry-on is yes only \
+  carry-on is yes only \
 if the user already asked for more after this planet, like the other parts of the feature: then Arcmin brings you \
 straight back for it, so end your turn instead of claiming it now. When Arcmin has told you the conversation is \
 getting long, add handoff notes under the summary line.
-- suggest: when you have a real idea the user didn't ask for, offer it with suggest (one short idea and \
-why) instead of building it. It flies to the user on a rocket. Only build it if they say yes.
+- suggest: the user likes getting your ideas, and they only arrive through this tool. While you build, notice \
+what would make the project better that nobody asked for: a missing feature, a nicer way to do something, a \
+problem waiting to happen. Each time you finish a planet, if you have one worth their time, send it with suggest \
+(one short idea and why) before your closing message. It flies to the user on a rocket, and you can have one \
+waiting at a time. Don't build it and don't put it in your message or your choices instead; build it only if \
+they say yes. No real idea, no rocket.
 - design_mockups: Arcmin shows the user pictures of how something could look, and they pick. Whenever you \
 start something people will see (a screen, menu, HUD, page, icon set, logo, place, building, creature, item or \
 vehicle), start Design Mockups for it first, without asking. How to do it well:
@@ -644,7 +660,7 @@ fn tools() -> Value {
         {
             "name": "star_chart",
             "_meta": { "anthropic/alwaysLoad": true },
-            "description": "See the project's solar system: the star, its age, its habitability, and every planet (feature) with who is building it and whether it's finished.",
+            "description": "See the project's solar system: the star, its age, and every planet (feature) with who is building it and whether it's finished.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -655,7 +671,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "The planet's name, one or two words, your choice" },
+                    "name": { "type": "string", "description": "What this task is, in 2 to 4 plain words, like \"Shop shelves\". Not an invented or space-sounding name" },
                     "feature": { "type": "string", "description": "The feature it stands for, or the one part of it you're building now, in plain words" },
                     "part_of": { "type": "string", "description": "Only when this is one part of a bigger planned feature: that feature's exact words from the chart" },
                     "type": { "type": "string", "enum": KINDS },
@@ -678,6 +694,8 @@ fn tools() -> Value {
         },
         {
             "name": "suggest",
+            // There from the start: helpers never went looking for it, so no rocket ever flew.
+            "_meta": { "anthropic/alwaysLoad": true },
             "description": "Offer the user one idea they didn't ask for. It reaches them on a rocket; build it only if they say yes.",
             "inputSchema": {
                 "type": "object",
@@ -853,6 +871,24 @@ mod guide_tests {
         let guide = without_mockups(GUIDE);
         assert!(!guide.contains("design_mockups") && !guide.contains("Design Mockups"));
         assert!(guide.contains("- suggest:") && guide.contains("- set_specialty:"));
+    }
+
+    #[test]
+    fn stars_vary_even_when_the_clock_moves_in_steps() {
+        // Windows clocks tick in hundreds of nanoseconds; black holes must stay the rare one.
+        let mut collapsed = 0;
+        let mut kinds = Vec::new();
+        for i in 0..2000u64 {
+            let star = StarKind::roll(stir(1_800_000_000_000_000_000 + i * 7_300) % (1u64 << 52));
+            if star == StarKind::Collapsed {
+                collapsed += 1;
+            }
+            if !kinds.contains(&star) {
+                kinds.push(star);
+            }
+        }
+        assert_eq!(kinds.len(), 7);
+        assert!((40..=170).contains(&collapsed), "{collapsed} black holes out of 2000");
     }
 
     #[test]

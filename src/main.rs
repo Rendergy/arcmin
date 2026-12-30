@@ -1,6 +1,7 @@
 mod attach;
 mod jobs;
 mod board;
+mod follow;
 mod images;
 mod kepler;
 mod markdown;
@@ -49,6 +50,8 @@ fn App() -> impl IntoView {
         });
     };
     load();
+    let saver = settings::Saver::new();
+    provide_context(saver);
 
     let sign_out = move || {
         leptos::task::spawn_local(async move {
@@ -60,7 +63,11 @@ fn App() -> impl IntoView {
     };
 
     view! {
-        <sky::Sky />
+        {move || if saver.still_sky.get() {
+            view! { <div class="sky" aria-hidden="true"></div> }.into_any()
+        } else {
+            view! { <sky::Sky /> }.into_any()
+        }}
         {move || match (me.get(), auth.get()) {
             (Some(profile), _) => view! { <Main profile=profile on_sign_out=Callback::new(move |_: ()| sign_out()) /> }.into_any(),
             (None, Some(state)) => view! { <welcome::Welcome state=state on_done=Callback::new(move |p: Profile| me.set(Some(p))) /> }.into_any(),
@@ -107,7 +114,7 @@ fn Main(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
     });
     on_cleanup(move || outside.remove());
     let updates = updates::Updates::watch();
-    settings::load_motion();
+    settings::load_look();
     pace::follow();
     let settings_profile = profile.clone();
 

@@ -44,7 +44,16 @@ struct ChatData {
     entries: Vec<SavedEntry>,
     open: Vec<String>,
     working: bool,
+    /// Older lines that were left out.
+    #[serde(default)]
+    earlier: usize,
 }
+
+/// How many rows a conversation shows when it opens, and how many it may grow to before the oldest
+/// leave the screen again. A long project's chat runs to thousands of rows, and drawing them all
+/// slowed the whole window down. Every row stays saved: "Show earlier messages" brings more back.
+const SHOWN: usize = 300;
+const SHOWN_MOST: usize = 400;
 
 #[derive(Deserialize, Clone)]
 struct Incoming {
@@ -149,6 +158,14 @@ struct HelperArgs {
 }
 
 #[derive(Serialize)]
+struct ChatArgs {
+    project: String,
+    helper: String,
+    /// Only the newest lines, this many.
+    last: usize,
+}
+
+#[derive(Serialize)]
 struct SendArgs {
     project: String,
     helper: String,
@@ -224,6 +241,8 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
     let helpers = RwSignal::new(Vec::<HelperInfo>::new());
     let selected = RwSignal::new(None::<String>);
     let items = RwSignal::new(Vec::<Item>::new());
+    // Whether the conversation has older rows that aren't on screen.
+    let earlier = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let draft = RwSignal::new(String::new());
     // Pictures waiting to go with the next message.
@@ -248,6 +267,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
     let confirm_home = RwSignal::new(false);
     let next_id = StoredValue::new(0usize);
     let list_ref = NodeRef::<html::Div>::new();
+    let follow = crate::follow::Follow::new();
     let input_ref = NodeRef::<html::Textarea>::new();
     let owner = StoredValue::new(Owner::current().expect("ProjectView runs inside the app"));
     let system = RwSignal::new(None::<SystemData>);
@@ -267,7 +287,19 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         let id = next_id.get_value();
         next_id.set_value(id + 1);
         let (text, live, answer) = owner.with_value(|o| o.with(|| (RwSignal::new(text), RwSignal::new(live), RwSignal::new(answer))));
-        items.update(|v| v.push(Item { id, who, text, live, detail, request, can_always, answer, pictures: Vec::new() }));
+        let mut cut = false;
+        items.update(|v| {
+            v.push(Item { id, who, text, live, detail, request, can_always, answer, pictures: Vec::new() });
+            // Too many rows: the oldest leave the screen (they stay saved), unless the reader is
+            // looking back at them right now.
+            if v.len() > SHOWN_MOST && follow.following() {
+                v.drain(..v.len() - SHOWN);
+                cut = true;
+            }
+        });
+        if cut {
+            earlier.set(true);
+        }
     };
     let say = move |who: Who, text: String| push(who, text, false, None, None, false, None);
     let live_reply = move || items.with_untracked(|v| v.last().cloned()).filter(|i| i.who == Who::Helper && i.live.get_untracked());
@@ -294,50 +326,94 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         helpers.with(|l| l.iter().find(|h| h.id == id).map(|h| h.name.clone()))
     };
 
-    // Open one helper's conversation from what was saved.
+    // Put saved lines of a conversation on screen.
+    let fill = move |chat: ChatData| {
+        // Answers are saved as notes that point at their question.
+        let answers: Vec<(String, String)> =
+            chat.entries.iter().filter(|e| e.who == "note").filter_map(|e| Some((e.request.clone()?, e.text.clone()))).collect();
+        for e in chat.entries {
+            match e.who.as_str() {
+                "you" => {
+                    say(Who::You, e.text);
+                    let urls: Vec<String> = e.pictures.iter().map(|p| tauri::file_url(p)).collect();
+                    if !urls.is_empty() {
+                        items.update(|v| {
+                            if let Some(last) = v.last_mut() {
+                                last.pictures = urls;
+                            }
+                        });
+                    }
+                }
+                "helper" => say(Who::Helper, e.text),
+                "tool" => push(Who::Tool, e.text, false, e.detail, None, false, None),
+                "problem" => say(Who::Problem, e.text),
+                "note" if e.request.is_none() => say(Who::Note, e.text),
+                "ask" => {
+                    let request = e.request.clone().unwrap_or_default();
+                    let answer = if chat.open.contains(&request) {
+                        None
+                    } else {
+                        Some(answers.iter().find(|(r, _)| *r == request).map(|(_, t)| t.clone()).unwrap_or_else(|| "Not answered".into()))
+                    };
+                    push(Who::Ask, e.text, false, e.detail, Some(request), true, answer)
+                }
+                _ => {}
+            }
+        }
+        busy.set(chat.working);
+        earlier.set(chat.earlier > 0);
+    };
+
+    // Open one helper's conversation from what was saved: its newest rows.
     let open_chat = move |helper: String| {
         selected.set(Some(helper.clone()));
+        follow.resume();
         items.set(Vec::new());
+        earlier.set(false);
         busy.set(false);
         confirm_home.set(false);
         leptos::task::spawn_local(async move {
-            let Ok(chat) = tauri::call::<_, ChatData>("helper_chat", &HelperArgs { project: pid.get_value(), helper: helper.clone() }).await else { return };
+            let args = ChatArgs { project: pid.get_value(), helper: helper.clone(), last: SHOWN };
+            let Ok(chat) = tauri::call::<_, ChatData>("helper_chat", &args).await else { return };
             if selected.get_untracked().as_deref() != Some(helper.as_str()) {
                 return;
             }
-            // Answers are saved as notes that point at their question.
-            let answers: Vec<(String, String)> =
-                chat.entries.iter().filter(|e| e.who == "note").filter_map(|e| Some((e.request.clone()?, e.text.clone()))).collect();
-            for e in chat.entries {
-                match e.who.as_str() {
-                    "you" => {
-                        say(Who::You, e.text);
-                        let urls: Vec<String> = e.pictures.iter().map(|p| tauri::file_url(p)).collect();
-                        if !urls.is_empty() {
-                            items.update(|v| {
-                                if let Some(last) = v.last_mut() {
-                                    last.pictures = urls;
-                                }
-                            });
-                        }
-                    }
-                    "helper" => say(Who::Helper, e.text),
-                    "tool" => push(Who::Tool, e.text, false, e.detail, None, false, None),
-                    "problem" => say(Who::Problem, e.text),
-                    "note" if e.request.is_none() => say(Who::Note, e.text),
-                    "ask" => {
-                        let request = e.request.clone().unwrap_or_default();
-                        let answer = if chat.open.contains(&request) {
-                            None
-                        } else {
-                            Some(answers.iter().find(|(r, _)| *r == request).map(|(_, t)| t.clone()).unwrap_or_else(|| "Not answered".into()))
-                        };
-                        push(Who::Ask, e.text, false, e.detail, Some(request), true, answer)
-                    }
-                    _ => {}
-                }
+            fill(chat);
+        });
+    };
+
+    // "Show earlier messages": bring back another screenful of older rows, and leave the reader
+    // looking at the same message as before.
+    let show_earlier = move |_| {
+        let Some(helper) = selected.get_untracked() else { return };
+        let Some(list) = list_ref.get_untracked() else { return };
+        follow.reached();
+        let args = ChatArgs { project: pid.get_value(), helper: helper.clone(), last: items.with_untracked(|v| v.len()) + SHOWN };
+        leptos::task::spawn_local(async move {
+            let Ok(chat) = tauri::call::<_, ChatData>("helper_chat", &args).await else { return };
+            if selected.get_untracked().as_deref() != Some(helper.as_str()) {
+                return;
             }
-            busy.set(chat.working);
+            // A reply that is being written right now isn't saved yet: carry it over.
+            let writing = live_reply();
+            let from_end = list.scroll_height() - list.scroll_top();
+            let unseen = follow.unseen.get_untracked();
+            items.set(Vec::new());
+            fill(chat);
+            if let Some(item) = writing {
+                items.update(|v| v.push(item));
+            }
+            // Once the rows are drawn, the list is taller: stay the same distance from its end.
+            set_timeout(
+                move || {
+                    let _ = web_sys::HtmlElement::style(&list).set_property("scroll-behavior", "auto");
+                    list.set_scroll_top(list.scroll_height() - from_end);
+                    let _ = web_sys::HtmlElement::style(&list).remove_property("scroll-behavior");
+                    // Older rows coming back are not a new message.
+                    follow.unseen.set(unseen);
+                },
+                std::time::Duration::ZERO,
+            );
         });
     };
 
@@ -498,7 +574,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         }
     });
 
-    // Keep the newest message in view.
+    // Keep the newest message in view, unless they have scrolled up to read.
     Effect::new(move |_| {
         items.with(|v| {
             if let Some(last) = v.last() {
@@ -507,7 +583,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         });
         busy.track();
         if let Some(list) = list_ref.get() {
-            list.set_scroll_top(list.scroll_height());
+            follow.latest(&list);
         }
     });
 
@@ -518,6 +594,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
             return;
         }
         let pictures = tray.take();
+        follow.resume();
         say(Who::You, text.clone());
         if !pictures.is_empty() {
             let shown = pictures.clone();
@@ -583,6 +660,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                     helpers.update(|l| l.retain(|h| h.id != helper));
                     selected.set(None);
                     items.set(Vec::new());
+                    earlier.set(false);
                     panel.set(false);
                     load_helpers(false);
                 }
@@ -824,7 +902,28 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                     </button>
                 </header>
 
-                <div class="conversation" node_ref=list_ref on:click=on_click>
+                <div
+                    class="conversation"
+                    node_ref=list_ref
+                    on:click=on_click
+                    on:scroll=move |_| {
+                        if let Some(list) = list_ref.get_untracked() {
+                            follow.scrolled(&list);
+                        }
+                    }
+                    on:wheel=move |ev| {
+                        if ev.delta_y() < 0.0 {
+                            follow.reached();
+                        }
+                    }
+                    on:touchstart=move |_| follow.reached()
+                    on:pointerdown=move |ev| {
+                        // A press on the list itself, not on a message in it, is the scrollbar.
+                        if ev.target() == ev.current_target() {
+                            follow.reached();
+                        }
+                    }
+                >
                     <Show when=move || items.with(|v| v.is_empty()) && !busy.get()>
                         <div class="welcome">
                             <h2>{move || format!("Say hi to {}.", helper_name().unwrap_or_else(|| "your helper".into()))}</h2>
@@ -839,6 +938,9 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                                     .collect_view()}
                             </div>
                         </div>
+                    </Show>
+                    <Show when=move || earlier.get()>
+                        <button class="ghost-button small earlier-messages" on:click=show_earlier>"Show earlier messages"</button>
                     </Show>
                     <For each=move || items.get() key=|item| item.id let:item>
                         {
@@ -943,6 +1045,7 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                             }}
                         </div>
                     </Show>
+                    {follow.button(list_ref)}
                 </div>
 
                 {move || {
@@ -1039,7 +1142,6 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         view! {
             <div class="hud glass">
                 {move || system.get().map(|s| {
-                    let hab = s.habitability;
                     view! {
                         <p class="hud-star" title=star_detail(&s.star)>{star_title(&s.star)}</p>
                         <p class="hud-detail">{star_detail(&s.star)}</p>
@@ -1047,11 +1149,10 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                             <span>"Age"</span>
                             <strong>{format!("{} {}", s.orbits, if s.orbits == 1 { "orbit" } else { "orbits" })}</strong>
                         </div>
-                        <div class="hud-row" title="How healthy the build is: what helpers report when they finish a planet, pulled down by errors">
-                            <span>"Habitability"</span>
-                            <strong>{format!("{hab}%")}</strong>
+                        <div class="hud-row" title="Every planet is one piece of work">
+                            <span>"Planets"</span>
+                            <strong>{format!("{} of {} finished", s.planets.iter().filter(|p| p.done).count(), s.planets.len())}</strong>
                         </div>
-                        <div class="meter"><span style=format!("width:{hab}%")></span></div>
                     }
                 })}
             </div>
@@ -1143,6 +1244,64 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
         }
     };
 
+    // Memory saver: the project as a plain list, in place of the drawn solar system.
+    let hide_system = use_context::<crate::settings::Saver>().map(|s| s.hide_system);
+    let system_hidden = move || hide_system.is_some_and(|h| h.get());
+    let plain_list = move || {
+        view! {
+            <div class="plain-system glass">
+                {move || {
+                    let ideas: Vec<_> = system.with(|s| s.as_ref().map(|s| s.suggestions.iter().filter(|x| x.state == "open").cloned().collect()).unwrap_or_default());
+                    (!ideas.is_empty()).then(|| view! {
+                        <h2>"Ideas waiting for you"</h2>
+                        <div class="plain-rows">
+                            {ideas
+                                .into_iter()
+                                .map(|sug| {
+                                    let id = sug.id.clone();
+                                    view! {
+                                        <button class="plain-row" on:click=move |_| on_hit.run(Hit::Rocket(id.clone()))>
+                                            <span class="rocket-badge">"?"</span>
+                                            <span class="plain-text">
+                                                <strong>{format!("An idea from {}", sug.builder)}</strong>
+                                                <span>{sug.idea.clone()}</span>
+                                            </span>
+                                        </button>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                    })
+                }}
+                <h2>"Planets"</h2>
+                <div class="plain-rows">
+                    {move || {
+                        system
+                            .with(|s| s.as_ref().map(|s| s.planets.clone()).unwrap_or_default())
+                            .into_iter()
+                            .map(|p| {
+                                let id = p.id.clone();
+                                view! {
+                                    <button class="plain-row" on:click=move |_| on_hit.run(Hit::Planet(id.clone()))>
+                                        <span class="planet-swatch" style=format!("background:{}", p.color)></span>
+                                        <span class="plain-text">
+                                            <strong>{p.name.clone()}</strong>
+                                            <span>{p.feature.clone()}</span>
+                                        </span>
+                                        <span class="plain-state" class:done=p.done>
+                                            {if p.done { format!("Finished by {}", p.builder) } else { format!("{} is building it", p.builder) }}
+                                        </span>
+                                    </button>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </div>
+                <p class="plain-note">"The solar system is hidden to save memory. You can bring it back in Settings, under Memory."</p>
+            </div>
+        }
+    };
+
     let planet_info = move || {
         view! {
             {move || {
@@ -1205,22 +1364,24 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
             </Show>
             <Show when=move || project.with(|p| p.folder.is_some()) fallback=folder_setup>
                 <div class="space">
-                    <SolarSystem
-                        system=system
-                        ships=ships
-                        hue=Signal::derive(move || project.with(|p| p.hue))
-                        panel_open=panel
-                        selected=selected
-                        reset=fit_view
-                        on_hit=on_hit
-                    />
+                    <Show when=move || !system_hidden() fallback=plain_list>
+                        <SolarSystem
+                            system=system
+                            ships=ships
+                            hue=Signal::derive(move || project.with(|p| p.hue))
+                            panel_open=panel
+                            selected=selected
+                            reset=fit_view
+                            on_hit=on_hit
+                        />
+                    </Show>
                     {hud}
                     {crew}
                     {rocket_card}
                     {planet_info}
                     {hire_card}
                     <Show when=move || system.with(|s| s.as_ref().is_some_and(|s| s.planets.is_empty()))>
-                        <p class="space-empty">
+                        <p class="space-empty" class:plain=system_hidden>
                             {move || if helpers.with(|l| l.is_empty()) {
                                 "Hire a helper to get started. Each one claims a feature as a planet and designs it themselves."
                             } else {
@@ -1229,8 +1390,10 @@ pub fn ProjectView(project: Project, on_back: Callback<()>, on_change: Callback<
                         </p>
                     </Show>
                     <div class="space-tools">
-                        <span>"Scroll to zoom · drag to move · double-click a planet to follow it"</span>
-                        <button class="ghost-button small" on:click=move |_| fit_view.update(|n| *n += 1)>"Show everything"</button>
+                        <Show when=move || !system_hidden()>
+                            <span>"Scroll to zoom · drag to move · double-click a planet to follow it"</span>
+                            <button class="ghost-button small" on:click=move |_| fit_view.update(|n| *n += 1)>"Show everything"</button>
+                        </Show>
                         <Show when=move || !panel.get() && selected.get().is_some()>
                             <button class="primary small" on:click=move |_| panel.set(true)>"Open chat"</button>
                         </Show>

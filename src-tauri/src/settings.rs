@@ -49,6 +49,12 @@ pub struct Settings {
     pub extra_folders: Vec<String>,
     /// How many past Kepler chats to keep (one for each time Arcmin was opened). 0 keeps none.
     pub chat_history: u32,
+    /// Memory savers. Show a project as a plain list instead of drawing its solar system.
+    pub hide_system: bool,
+    /// A still background instead of the moving sky.
+    pub still_sky: bool,
+    /// Let go of the picture engine soon after each picture, instead of keeping it loaded for minutes.
+    pub quick_unload: bool,
 }
 
 impl Default for Settings {
@@ -71,6 +77,9 @@ impl Default for Settings {
             notes: String::new(),
             extra_folders: Vec::new(),
             chat_history: 10,
+            hide_system: false,
+            still_sky: false,
+            quick_unload: false,
         }
     }
 }

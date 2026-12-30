@@ -23,6 +23,8 @@ use crate::profiles;
 
 /// How long the engine stays loaded with nothing to paint.
 const IDLE: Duration = Duration::from_secs(5 * 60);
+/// The same, when the user asked Arcmin to save memory: long enough to get through a batch of pictures.
+const IDLE_SAVING: Duration = Duration::from_secs(30);
 /// How long the engine may take to start and load the model.
 const START: Duration = Duration::from_secs(120);
 
@@ -290,14 +292,15 @@ fn fresh_key(port: u16) -> String {
 /// Shut the engine down once it has sat idle long enough.
 fn watch_idle(app: AppHandle) {
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(20));
+        std::thread::sleep(Duration::from_secs(10));
+        let idle = if crate::settings::get(&app).quick_unload { IDLE_SAVING } else { IDLE };
         let state = app.state::<Images>();
         // Never while a picture is being painted.
         let Ok(_turn) = state.engine.try_lock() else { continue };
         let Ok(mut server) = state.server.lock() else { return };
         let Some(s) = server.as_mut() else { return };
         let gone = !matches!(s.child.try_wait(), Ok(None));
-        if gone || s.last_used.elapsed() > IDLE {
+        if gone || s.last_used.elapsed() > idle {
             let _ = s.child.kill();
             let _ = s.child.wait();
             *server = None;

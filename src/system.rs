@@ -205,12 +205,6 @@ impl Body {
         let ang = th + self.arg;
         (r * ang.cos(), r * ang.sin())
     }
-
-    fn path_point(&self, th: f64) -> (f64, f64) {
-        let r = self.a * (1.0 - self.e * self.e) / (1.0 + self.e * th.cos());
-        let ang = th + self.arg;
-        (r * ang.cos(), r * ang.sin())
-    }
 }
 
 fn layout(data: &SystemData) -> Vec<Body> {
@@ -220,26 +214,27 @@ fn layout(data: &SystemData) -> Vec<Body> {
     } else {
         data.planets.iter().map(|p| work_radius(p.tokens)).sum::<f64>() / data.planets.len() as f64
     };
-    let mut taken: HashMap<u8, usize> = HashMap::new();
+    // Every planet gets a ring of its own, far enough from the last one that neither the planets
+    // nor their names run into each other, however long the project gets. Closer distances first.
+    let mut order: Vec<usize> = (0..data.planets.len()).collect();
+    order.sort_by_key(|&i| (data.planets[i].distance, i));
+    let sizes: Vec<f64> = data.planets.iter().map(|p| planet_radius(star, mean, p)).collect();
+    let mut rings = vec![0.0_f64; data.planets.len()];
+    let mut last = None::<(f64, f64)>;
+    for i in order {
+        let base = orbit_radius(data.planets[i].distance);
+        let a = match last {
+            Some((a, r)) => base.max(a + r + sizes[i] + RING_GAP),
+            None => base,
+        };
+        rings[i] = a;
+        last = Some((a, sizes[i]));
+    }
     data.planets
         .iter()
-        .map(|p| {
-            let slot = taken.entry(p.distance).or_insert(0);
-            let a = orbit_radius(p.distance) + *slot as f64 * 22.0;
-            *slot += 1;
-            let raw = work_radius(p.tokens);
-            let d = (p.distance.clamp(1, 10) - 1) as f64;
-            let mut radius = match star {
-                "ordered" => raw * (0.62 + 0.075 * d),
-                "anti_ordered" => raw * (1.3 - 0.075 * d),
-                "normal" => raw * 0.45 + mean * 0.55,
-                _ => raw,
-            };
-            radius *= match p.gravity.as_str() {
-                "high" => 1.1,
-                "low" => 0.92,
-                _ => 1.0,
-            };
+        .enumerate()
+        .map(|(i, p)| {
+            let (a, radius) = (rings[i], sizes[i]);
             let e = match star {
                 "ordered" => 0.0,
                 "mixed" => unit(&p.id, 1) * 0.16,
@@ -259,6 +254,27 @@ fn layout(data: &SystemData) -> Vec<Body> {
             }
         })
         .collect()
+}
+
+/// Empty space between one planet's ring and the next, on top of the two planets' own sizes.
+const RING_GAP: f64 = 34.0;
+
+/// A planet's size once the star type and its gravity have shaped it.
+fn planet_radius(star: &str, mean: f64, p: &PlanetData) -> f64 {
+    let raw = work_radius(p.tokens);
+    let d = (p.distance.clamp(1, 10) - 1) as f64;
+    let radius = match star {
+        "ordered" => raw * (0.62 + 0.075 * d),
+        "anti_ordered" => raw * (1.3 - 0.075 * d),
+        "normal" => raw * 0.45 + mean * 0.55,
+        _ => raw,
+    };
+    radius
+        * match p.gravity.as_str() {
+            "high" => 1.1,
+            "low" => 0.92,
+            _ => 1.0,
+        }
 }
 
 /// Where the suns are and how big, in world units.
@@ -329,7 +345,10 @@ fn zoom_level(zoom: f64) -> f64 {
 }
 
 struct State {
-    data: Option<SystemData>,
+    /// The system and where its planets orbit, worked out once each time the system changes
+    /// (not on every frame: a long project has a lot of planets).
+    data: Option<Rc<SystemData>>,
+    bodies: Rc<Vec<Body>>,
     ships: Vec<ShipData>,
     hue: f64,
     panel: bool,
@@ -355,8 +374,13 @@ impl State {
     }
 
     fn system_radius(&self) -> f64 {
-        let far = self.data.as_ref().and_then(|d| d.planets.iter().map(|p| p.distance).max()).unwrap_or(4);
-        orbit_radius(far.max(4)) + 40.0
+        let far = self.bodies.iter().map(|b| b.a * (1.0 + b.e) + b.radius).fold(0.0_f64, f64::max);
+        far.max(orbit_radius(4)) + 40.0
+    }
+
+    /// How far in the view can zoom: further for a big system, so its planets can still fill the screen.
+    fn max_zoom(&self) -> f64 {
+        MAX_ZOOM * (self.system_radius() / (orbit_radius(10) + 40.0)).max(1.0)
     }
 }
 
@@ -375,6 +399,7 @@ pub fn SolarSystem(
     let canvas_ref = NodeRef::<html::Canvas>::new();
     let state = Rc::new(RefCell::new(State {
         data: None,
+        bodies: Rc::new(Vec::new()),
         ships: Vec::new(),
         hue: 200.0,
         panel: false,
@@ -395,7 +420,9 @@ pub fn SolarSystem(
         let state = state.clone();
         Effect::new(move |_| {
             let mut s = state.borrow_mut();
-            s.data = system.get();
+            let data = system.get();
+            s.bodies = Rc::new(data.as_ref().map(layout).unwrap_or_default());
+            s.data = data.map(Rc::new);
             s.ships = ships.get();
             s.hue = hue.get() as f64;
             s.panel = panel_open.get();
@@ -451,7 +478,7 @@ fn start(canvas: web_sys::HtmlCanvasElement, state: Rc<RefCell<State>>, alive: A
             let Some(v) = s.view else { return };
             let (mx, my) = local_point(&canvas, e.client_x(), e.client_y());
             let step = if e.delta_mode() == 1 { e.delta_y() * 16.0 } else { e.delta_y() };
-            let new_zoom = (s.cam.zoom * (-step * 0.0016).exp()).clamp(MIN_ZOOM, MAX_ZOOM);
+            let new_zoom = (s.cam.zoom * (-step * 0.0016).exp()).clamp(MIN_ZOOM, s.max_zoom());
             let (wx, wy) = v.world(mx, my);
             let ratio = new_zoom / s.cam.zoom;
             s.cam.zoom = new_zoom;
@@ -523,7 +550,7 @@ fn start(canvas: web_sys::HtmlCanvasElement, state: Rc<RefCell<State>>, alive: A
         listen(&target, "dblclick", move |e: web_sys::MouseEvent| {
             let (x, y) = local_point(&canvas, e.client_x(), e.client_y());
             let mut s = state.borrow_mut();
-            let zoom = (s.cam.zoom * 2.4).clamp(3.0, MAX_ZOOM);
+            let zoom = (s.cam.zoom * 2.4).clamp(3.0, s.max_zoom());
             match s.hit_at(x, y) {
                 Some(Hit::Planet(id)) => {
                     s.cam.follow = Some(id);
@@ -533,7 +560,8 @@ fn start(canvas: web_sys::HtmlCanvasElement, state: Rc<RefCell<State>>, alive: A
                     let Some(v) = s.view else { return };
                     let (wx, wy) = v.world(x, y);
                     s.cam.follow = None;
-                    s.cam.goal = Some((wx, wy, (s.cam.zoom * 2.0).min(MAX_ZOOM)));
+                    let zoom = (s.cam.zoom * 2.0).min(s.max_zoom());
+                    s.cam.goal = Some((wx, wy, zoom));
                 }
             }
         });
@@ -548,13 +576,18 @@ fn start(canvas: web_sys::HtmlCanvasElement, state: Rc<RefCell<State>>, alive: A
     let mut size = (0u32, 0u32);
     let mut last = None::<f64>;
     let mut drawn = 0.0_f64;
+    // How long a frame takes to draw, smoothed, in milliseconds.
+    let mut cost = 0.0_f64;
+    let mut heavy = false;
     *frame.borrow_mut() = Some(Closure::new(move |now: f64| {
         if !alive.load(Ordering::Relaxed) {
             // The view closed: let the loop go.
             next.borrow_mut().take();
             return;
         }
-        if !crate::pace::due(&mut drawn, now) {
+        // A system that takes long to draw is drawn half as often, so the rest of Arcmin stays quick.
+        let resting = heavy && now - drawn < 30.0;
+        if resting || !crate::pace::due(&mut drawn, now) {
             if let Some(cb) = next.borrow().as_ref() {
                 let _ = web_sys::window().unwrap().request_animation_frame(cb.as_ref().unchecked_ref());
             }
@@ -575,7 +608,10 @@ fn start(canvas: web_sys::HtmlCanvasElement, state: Rc<RefCell<State>>, alive: A
             let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
             let mut s = state.borrow_mut();
             s.time += dt * if reduced { 0.2 } else { 1.0 };
+            let began = js_sys::Date::now();
             draw(&ctx, &mut s, w, h, dt, &canvas);
+            cost = cost * 0.9 + (js_sys::Date::now() - began) * 0.1;
+            heavy = if heavy { cost > 5.0 } else { cost > 9.0 };
         }
         if let Some(cb) = next.borrow().as_ref() {
             let _ = web_sys::window().unwrap().request_animation_frame(cb.as_ref().unchecked_ref());
@@ -610,7 +646,7 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
         s.hits.clear();
         return;
     };
-    let bodies = layout(&data);
+    let bodies = s.bodies.clone();
 
     // Leave room for the conversation panel when it's open.
     let panel = if s.panel && w > 880.0 { 440.0_f64.min(w * 0.45) } else { 0.0 };
@@ -673,31 +709,33 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
         ctx.stroke();
     }
 
-    // Orbits.
+    // Orbits: each one a single ellipse, drawn in the system's own space.
+    let dashed = js_sys::Array::of2(&JsValue::from_f64(4.0), &JsValue::from_f64(6.0));
+    let solid = js_sys::Array::new();
+    // With a great many planets the rings fade a little, so they don't turn into a solid disc.
+    let crowd = (40.0 / bodies.len().max(1) as f64).clamp(0.45, 1.0);
     for (b, p) in bodies.iter().zip(&data.planets) {
         let mine = s.selected.as_deref() == Some(b.helper.as_str());
-        let alpha = if mine { 0.38 } else { 0.12 + 0.08 * v.detail };
+        let alpha = if mine { 0.38 } else { (0.12 + 0.08 * v.detail) * crowd };
         let color = mix(b.color, WHITE, 0.45);
         ctx.set_stroke_style_str(&rgba(color, alpha));
         ctx.set_line_width(if mine { 1.6 } else { 1.0 });
         if !p.done {
-            let dash = js_sys::Array::of2(&JsValue::from_f64(4.0), &JsValue::from_f64(6.0));
-            let _ = ctx.set_line_dash(&dash);
+            let _ = ctx.set_line_dash(&dashed);
             ctx.set_line_dash_offset(-t * 10.0);
         }
+        // The star sits at one focus; the center is a little way back along the orbit's long axis.
+        let (cx, cy) = (-b.a * b.e * b.arg.cos(), -b.a * b.e * b.arg.sin());
+        ctx.save();
+        let _ = ctx.translate(ox, oy);
+        let _ = ctx.scale(v.scale, v.scale * v.k);
         ctx.begin_path();
-        for i in 0..=96 {
-            let th = i as f64 / 96.0 * TAU;
-            let (x, y) = b.path_point(th);
-            let (sx, sy) = v.screen(x, y);
-            if i == 0 {
-                ctx.move_to(sx, sy);
-            } else {
-                ctx.line_to(sx, sy);
-            }
-        }
+        let _ = ctx.ellipse(cx, cy, b.a, b.a * (1.0 - b.e * b.e).sqrt(), b.arg, 0.0, TAU);
+        ctx.restore();
         ctx.stroke();
-        let _ = ctx.set_line_dash(&js_sys::Array::new());
+        if !p.done {
+            let _ = ctx.set_line_dash(&solid);
+        }
     }
 
     // Planets and suns, back to front when the view is tilted.
@@ -727,7 +765,8 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
             hits.push((Hit::Star, sx, sy, rr * 1.4));
         }
     };
-    let mut positions: HashMap<String, (f64, f64, f64)> = HashMap::new();
+    // Where each planet is on screen, in the order the system lists them.
+    let mut positions = vec![(0.0_f64, 0.0_f64, 0.0_f64); bodies.len()];
     for &(i, sx, sy, r) in &placed {
         if !suns_drawn && (v.tilt < 0.05 || sy > oy) {
             draw_suns(ctx, &mut hits);
@@ -735,8 +774,13 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
         }
         let p = &data.planets[i];
         let b = &bodies[i];
+        positions[i] = (sx, sy, r);
+        // Nothing to draw or click for a planet that is off the screen.
+        let reach = r * 3.0 + 40.0;
+        if sx < -reach || sx > w + reach || sy < -reach || sy > h + reach {
+            continue;
+        }
         draw_planet(ctx, p, b, sx, sy, r, ox, oy, t, v);
-        positions.insert(p.id.clone(), (sx, sy, r));
         hits.push((Hit::Planet(p.id.clone()), sx, sy, r.max(9.0) + 4.0));
     }
     if !suns_drawn {
@@ -746,21 +790,34 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
     // Labels, once there's room for them.
     if v.detail > 0.6 {
         ctx.set_text_align("center");
-        for p in &data.planets {
-            let Some(&(sx, sy, r)) = positions.get(&p.id) else { continue };
-            ctx.set_font(&format!("600 {}px {FONT}", if level > 0.6 { 13 } else { 11 }));
-            ctx.set_fill_style_str(&rgba(WHITE, 0.82 * (v.detail - 0.6) / 0.4));
+        // Only planets big enough on screen to read, and on screen at all: the rest get their
+        // names as the user zooms in, or on hover. One pass per kind of line, so the lettering
+        // is set once instead of once per planet.
+        let shown: Vec<(&PlanetData, f64, f64, f64)> = data
+            .planets
+            .iter()
+            .zip(&positions)
+            .filter(|(p, &(sx, sy, r))| (r >= LABEL_FROM || !p.done) && sx > -120.0 && sx < w + 120.0 && sy > -60.0 && sy < h + 20.0)
+            .map(|(p, &(sx, sy, r))| (p, sx, sy, r.max(2.5)))
+            .collect();
+        let fade = (v.detail - 0.6) / 0.4;
+        ctx.set_font(&format!("600 {}px {FONT}", if level > 0.6 { 13 } else { 11 }));
+        ctx.set_fill_style_str(&rgba(WHITE, 0.82 * fade));
+        for &(p, sx, sy, r) in &shown {
             let _ = ctx.fill_text(&p.name, sx, sy + r + 16.0);
-            let mut line = sy + r + 30.0;
-            if level > 0.62 {
-                ctx.set_font(&format!("400 11px {FONT}"));
-                ctx.set_fill_style_str(&rgba((0.66, 0.7, 0.84), 0.75));
-                let _ = ctx.fill_text(&p.builder, sx, line);
-                line += 14.0;
+        }
+        let names = level > 0.62;
+        if names {
+            ctx.set_font(&format!("400 11px {FONT}"));
+            ctx.set_fill_style_str(&rgba((0.66, 0.7, 0.84), 0.75));
+            for &(p, sx, sy, r) in &shown {
+                let _ = ctx.fill_text(&p.builder, sx, sy + r + 30.0);
             }
-            ctx.set_font(&format!("600 11px {FONT}"));
-            ctx.set_fill_style_str(&rgba((0.55, 0.95, 0.85), 0.85 * (v.detail - 0.6) / 0.4));
-            let _ = ctx.fill_text(&short_tokens(p.tokens), sx, line);
+        }
+        ctx.set_font(&format!("600 11px {FONT}"));
+        ctx.set_fill_style_str(&rgba((0.55, 0.95, 0.85), 0.85 * fade));
+        for &(p, sx, sy, r) in &shown {
+            let _ = ctx.fill_text(&short_tokens(p.tokens), sx, sy + r + if names { 44.0 } else { 30.0 });
         }
     }
 
@@ -795,7 +852,7 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
     let mut parked = 0;
     for (n, ship) in s.ships.iter().enumerate() {
         let color = hsl(ship.hue as f64, 0.85, 0.66);
-        let planet = data.planets.iter().find(|p| p.helper == ship.id && !p.done).and_then(|p| positions.get(&p.id).copied());
+        let planet = data.planets.iter().position(|p| p.helper == ship.id && !p.done).map(|i| positions[i]);
         let seed = unit(&ship.id, 9) * TAU;
         let (x, y, heading) = match planet {
             Some((px, py, pr)) => {
@@ -879,16 +936,6 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
                     let mut l = vec![(p.name.clone(), true), (p.feature.clone(), false)];
                     let state = if p.done { format!("Built by {}", p.builder) } else { format!("{} is building it", p.builder) };
                     l.push((state, false));
-                    l.push((
-                        format!(
-                            "{} {} \u{b7} {} gravity \u{b7} {}",
-                            p.color_word(),
-                            p.kind,
-                            p.gravity,
-                            if p.habitable { "habitable" } else { "not habitable" }
-                        ),
-                        false,
-                    ));
                     l.push((format!("{} of work", tokens_text(p.tokens)), false));
                     l
                 }
@@ -927,34 +974,8 @@ fn draw(ctx: &Ctx, s: &mut State, w: f64, h: f64, dt: f64, canvas: &web_sys::Htm
     }
 }
 
-impl PlanetData {
-    /// A rough color word for the tooltip.
-    fn color_word(&self) -> &'static str {
-        let (r, g, b) = hex(&self.color);
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        if max - min < 0.12 {
-            return if max > 0.75 { "White" } else if max > 0.35 { "Gray" } else { "Dark" };
-        }
-        let h = if max == r {
-            60.0 * (((g - b) / (max - min)).rem_euclid(6.0))
-        } else if max == g {
-            60.0 * ((b - r) / (max - min) + 2.0)
-        } else {
-            60.0 * ((r - g) / (max - min) + 4.0)
-        };
-        match h as u32 {
-            0..=14 | 346..=360 => "Red",
-            15..=40 => "Orange",
-            41..=65 => "Yellow",
-            66..=160 => "Green",
-            161..=200 => "Teal",
-            201..=250 => "Blue",
-            251..=290 => "Purple",
-            _ => "Pink",
-        }
-    }
-}
+/// How big a planet must be on screen, in pixels across its radius, before its name is written under it.
+const LABEL_FROM: f64 = 5.0;
 
 /// A token count short enough for a label: 0 tokens, 950 tokens, 12k tokens, 1.4M tokens.
 fn short_tokens(t: u64) -> String {
@@ -1048,9 +1069,24 @@ fn draw_planet(ctx: &Ctx, p: &PlanetData, b: &Body, x: f64, y: f64, r: f64, ox: 
     if v.detail < 0.01 {
         return;
     }
+    let small = r < 4.5;
     let r = r.max(2.5);
     ctx.save();
     ctx.set_global_alpha(v.detail * if p.done { 1.0 } else { 0.55 + 0.45 * (p.tokens as f64 / 40000.0).min(1.0) });
+    if small {
+        // Too small on screen for its surface to show: a plain lit ball, which costs almost nothing.
+        ctx.set_fill_style_str(&rgba(mix(color, WHITE, 0.15), 1.0));
+        circle(ctx, x, y, r);
+        ctx.fill();
+        if !p.done {
+            ctx.set_stroke_style_str(&rgba(mix(color, WHITE, 0.5), 0.5 + 0.3 * (t * 2.0).sin()));
+            ctx.set_line_width(1.0);
+            circle(ctx, x, y, r + 3.0);
+            ctx.stroke();
+        }
+        ctx.restore();
+        return;
+    }
 
     // Light comes from the star.
     let (lx, ly) = {

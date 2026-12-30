@@ -300,8 +300,12 @@ async fn helper_job(app: AppHandle, project: String, helper: String, job: String
 }
 
 #[tauri::command]
-fn helper_chat(app: AppHandle, helpers: State<'_, Helpers>, project: String, helper: String) -> Result<Chat, String> {
-    helpers.chat(&app, &project, &helper)
+fn helper_chat(app: AppHandle, helpers: State<'_, Helpers>, project: String, helper: String, last: Option<usize>) -> Result<Chat, String> {
+    let chat = helpers.chat(&app, &project, &helper)?;
+    Ok(match last {
+        Some(last) => chat.newest(last),
+        None => chat,
+    })
 }
 
 #[tauri::command]

@@ -37,6 +37,41 @@ pub struct Settings {
     pub extra_folders: Vec<String>,
     #[serde(default)]
     pub chat_history: u32,
+    #[serde(default)]
+    pub hide_system: bool,
+    #[serde(default)]
+    pub still_sky: bool,
+    #[serde(default)]
+    pub quick_unload: bool,
+}
+
+impl Settings {
+    /// Whether every memory saver this computer can use is on.
+    fn saving_memory(&self) -> bool {
+        self.hide_system && self.still_sky && (self.quick_unload || !tauri::has_image_studio())
+    }
+}
+
+/// The memory savers the rest of the app follows as soon as they change.
+#[derive(Clone, Copy)]
+pub struct Saver {
+    pub hide_system: RwSignal<bool>,
+    pub still_sky: RwSignal<bool>,
+}
+
+impl Saver {
+    pub fn new() -> Saver {
+        Saver { hide_system: RwSignal::new(false), still_sky: RwSignal::new(false) }
+    }
+
+    fn follow(&self, s: &Settings) {
+        if self.hide_system.get_untracked() != s.hide_system {
+            self.hide_system.set(s.hide_system);
+        }
+        if self.still_sky.get_untracked() != s.still_sky {
+            self.still_sky.set(s.still_sky);
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -44,17 +79,22 @@ struct SetArgs<'a> {
     settings: &'a Settings,
 }
 
-/// Load the settings, then let the page follow the motion choice.
+/// Let the page follow the motion choice.
 pub fn apply_motion(less: bool) {
     if let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
         let _ = root.class_list().toggle_with_force("less-motion", less);
     }
 }
 
-pub fn load_motion() {
+/// Load the settings, then let the app follow the motion choice and the memory savers.
+pub fn load_look() {
+    let saver = use_context::<Saver>();
     leptos::task::spawn_local(async move {
         if let Ok(s) = tauri::call::<_, Settings>("settings_get", &()).await {
             apply_motion(s.motion == "less");
+            if let Some(saver) = saver {
+                saver.follow(&s);
+            }
         }
     });
 }
@@ -117,6 +157,26 @@ const HISTORY: [(&str, &str, &str); 6] = [
 
 const ON_OFF: [(&str, &str, &str); 2] = [("on", "On", ""), ("off", "Off", "")];
 
+const SAVER: [(&str, &str, &str); 2] = [
+    ("on", "On", "Every memory saver below is on"),
+    ("off", "Off", "Turn it on to switch on every memory saver below. You can still change each one"),
+];
+
+const SHOW_SYSTEM: [(&str, &str, &str); 2] = [
+    ("off", "Show it", "Each project is drawn as a moving solar system"),
+    ("on", "Hide it", "Projects show a plain list of planets and ideas instead. Helpers work the same"),
+];
+
+const SKY: [(&str, &str, &str); 2] = [
+    ("off", "Moving", "The aurora, nebula and stars drift behind every screen"),
+    ("on", "Still", "A plain dark background, with nothing drawn behind your screens"),
+];
+
+const UNLOAD: [(&str, &str, &str); 2] = [
+    ("off", "Keep it ready", "Stays loaded for 5 minutes after a picture, so the next one starts quickly"),
+    ("on", "Let it go", "Frees its memory about half a minute after a picture. The next picture takes longer to start"),
+];
+
 /// A row of choices, with a line under it explaining the one picked.
 #[component]
 fn Choice(label: &'static str, options: &'static [(&'static str, &'static str, &'static str)], value: Signal<String>, on_pick: Callback<String>) -> impl IntoView {
@@ -160,6 +220,7 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
         }
     });
     let confirm_remove = RwSignal::new(false);
+    let saver = use_context::<Saver>();
 
     leptos::task::spawn_local(async move {
         if let Ok(s) = tauri::call::<_, Settings>("settings_get", &()).await {
@@ -183,6 +244,9 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
         change(&mut next);
         settings.set(Some(next.clone()));
         apply_motion(next.motion == "less");
+        if let Some(saver) = saver {
+            saver.follow(&next);
+        }
         leptos::task::spawn_local(async move {
             match tauri::call::<_, Settings>("settings_set", &SetArgs { settings: &next }).await {
                 Ok(s) => {
@@ -404,6 +468,41 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                             value=field(|s| s.motion.clone())
                             on_pick=pick(|s, v| s.motion = v)
                         />
+                    </div>
+                    <div class="settings-card glass">
+                        <h2>"Memory"</h2>
+                        <p class="settings-sub">"For when Arcmin should use less of your computer's memory."</p>
+                        <Choice
+                            label="Memory Saver"
+                            options=&SAVER
+                            value=Signal::derive(move || settings.with(|s| s.as_ref().map(|s| yes_no(s.saving_memory())).unwrap_or_default()))
+                            on_pick=pick(|s, v| {
+                                let on = v == "on";
+                                s.hide_system = on;
+                                s.still_sky = on;
+                                s.quick_unload = on;
+                            })
+                        />
+                        <Choice
+                            label="Solar system"
+                            options=&SHOW_SYSTEM
+                            value=Signal::derive(move || settings.with(|s| s.as_ref().map(|s| yes_no(s.hide_system)).unwrap_or_default()))
+                            on_pick=pick(|s, v| s.hide_system = v == "on")
+                        />
+                        <Choice
+                            label="Background"
+                            options=&SKY
+                            value=Signal::derive(move || settings.with(|s| s.as_ref().map(|s| yes_no(s.still_sky)).unwrap_or_default()))
+                            on_pick=pick(|s, v| s.still_sky = v == "on")
+                        />
+                        {tauri::has_image_studio().then(|| view! {
+                            <Choice
+                                label="Picture maker after a picture"
+                                options=&UNLOAD
+                                value=Signal::derive(move || settings.with(|s| s.as_ref().map(|s| yes_no(s.quick_unload)).unwrap_or_default()))
+                                on_pick=pick(|s, v| s.quick_unload = v == "on")
+                            />
+                        })}
                     </div>
                     <div class="settings-card glass">
                         {tauri::has_image_studio().then(|| view! { <h2>"Image Studio"</h2> })}

@@ -510,13 +510,15 @@ button {
   box-shadow: 0 8px 26px rgba(45, 226, 192, 0.22);
 }
 
+/* Rows pop in with "backwards", not "both": a finished "both" animation never lets go, and a few
+   thousand of them in a long conversation slowed the whole window to a crawl. */
 .bubble {
   max-width: 78%;
   padding: 13px 18px;
   border-radius: 20px;
   line-height: 1.55;
   font-size: 16px;
-  animation: pop 0.5s var(--ease) both;
+  animation: pop 0.5s var(--ease) backwards;
   overflow-wrap: anywhere;
 }
 
@@ -600,7 +602,7 @@ button {
   color: var(--ink-soft);
   background: rgba(45, 226, 192, 0.07);
   border: 1px solid rgba(45, 226, 192, 0.2);
-  animation: pop 0.5s var(--ease) both;
+  animation: pop 0.5s var(--ease) backwards;
 }
 
 .tool-dot {
@@ -2738,7 +2740,7 @@ button {
   border-radius: 20px;
   background: rgba(255, 200, 90, 0.07);
   border: 1px solid rgba(255, 200, 90, 0.35);
-  animation: pop 0.5s var(--ease) both;
+  animation: pop 0.5s var(--ease) backwards;
   transition: opacity 0.4s var(--ease), border-color 0.4s var(--ease);
 }
 
@@ -4493,4 +4495,130 @@ button.gallery-item:hover {
 .setting-warning {
   margin-top: -6px;
   color: #ffd27a;
+}
+
+/* ---------- Memory saver: a project as a plain list ---------- */
+
+.plain-system {
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: 268px;
+  right: 16px;
+  padding: 18px 20px;
+  border-radius: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  transition: right 0.5s var(--ease);
+}
+
+.space:has(.desk.open) .plain-system {
+  right: 468px;
+}
+
+.plain-system h2 {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.plain-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plain-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  text-align: left;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 0.3s var(--ease);
+}
+
+.plain-row:hover {
+  border-color: rgba(45, 226, 192, 0.55);
+}
+
+.plain-row .planet-swatch,
+.plain-row .rocket-badge {
+  flex: none;
+}
+
+.plain-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.plain-text strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.plain-state {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--ink-faint);
+}
+
+.plain-state.done {
+  color: var(--teal);
+}
+
+.plain-note {
+  margin: auto 0 0;
+  padding-top: 8px;
+  font-size: 12.5px;
+  color: var(--ink-faint);
+}
+
+.space-empty.plain {
+  left: calc(268px + (100% - 284px) / 2);
+  bottom: 84px;
+}
+
+.plain-system::-webkit-scrollbar {
+  width: 8px;
+}
+
+.plain-system::-webkit-scrollbar-thumb {
+  background: linear-gradient(var(--teal), var(--violet));
+  border-radius: 99px;
+}
+
+/* ---------- "New message", while reading further up a conversation ---------- */
+
+/* At the top of a long conversation: brings older rows back. */
+.earlier-messages {
+  align-self: center;
+  flex: none;
+}
+
+.new-message {
+  position: sticky;
+  bottom: 4px;
+  align-self: center;
+  flex: none;
+  margin-top: -44px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #06121a;
+  background: linear-gradient(135deg, var(--teal), var(--green));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.15);
+  z-index: 2;
 }
