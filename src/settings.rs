@@ -99,13 +99,18 @@ pub fn load_look() {
     });
 }
 
-const MODELS: [(&str, &str, &str); 5] = [
-    ("default", "Claude's pick", "Whatever Claude Code would use on its own"),
-    ("opus", "Opus", "The smartest for most work. The best all-rounder"),
-    ("sonnet", "Sonnet", "Quick and capable, and lighter on your limits"),
-    ("haiku", "Haiku", "The fastest and lightest, for simple jobs"),
-    ("fable", "Fable", "The most capable Claude, but it uses your limits fastest"),
-];
+/// A Claude model to pick, from the list Claude Code gives (so new ones appear by themselves).
+#[derive(Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Model {
+    pub value: String,
+    pub name: String,
+    pub about: String,
+    /// Follows the newest version on its own.
+    #[serde(default)]
+    pub follows: bool,
+    #[serde(default)]
+    pub older: bool,
+}
 
 const EFFORTS: [(&str, &str, &str); 6] = [
     ("default", "Claude's pick", "The usual amount of thinking"),
@@ -143,7 +148,7 @@ const STYLES: [(&str, &str, &str); 3] = [
 
 const SPEED: [(&str, &str, &str); 2] = [
     ("off", "Normal", "The usual speed"),
-    ("on", "Fast", "Quicker answers when the brain is Opus, but it uses your Claude limits faster"),
+    ("on", "Fast", "Quicker answers on the brains that have a fast mode, but it uses your Claude limits faster"),
 ];
 
 const HISTORY: [(&str, &str, &str); 6] = [
@@ -206,6 +211,70 @@ fn Choice(label: &'static str, options: &'static [(&'static str, &'static str, &
     }
 }
 
+/// The brain picker: a dropdown of the Claude models on offer, newest first, with earlier
+/// versions tucked under "Older versions".
+#[component]
+fn Brain(models: RwSignal<Vec<Model>>, value: Signal<String>, on_pick: Callback<String>) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let older = RwSignal::new(false);
+    let current = move || {
+        let v = value.get();
+        models.with(|l| l.iter().find(|m| m.value == v).cloned())
+    };
+    let shown = move || current().map(|m| m.name).unwrap_or_else(|| value.get());
+    let hint = move || current().map(|m| m.about).unwrap_or_else(|| "Claude doesn't list this version any more. Pick another".to_string());
+    let has_older = move || models.with(|l| l.iter().any(|m| m.older));
+    let toggle = move |_| {
+        // Opening on an older version shows it straight away.
+        older.set(current().is_some_and(|m| m.older));
+        open.update(|o| *o = !*o);
+    };
+    let row = move |m: Model| {
+        let (key, picked) = (m.value.clone(), m.value.clone());
+        let tag = match (m.value == "default", m.follows) {
+            (true, _) => Some("Automatic"),
+            (false, true) => Some("Newest"),
+            _ => None,
+        };
+        view! {
+            <button
+                class="brain-row"
+                class:active=move || value.get() == key
+                on:click=move |_| {
+                    open.set(false);
+                    on_pick.run(picked.clone());
+                }
+            >
+                <span class="brain-name">{m.name}{tag.map(|t| view! { <span class="brain-tag">{t}</span> })}</span>
+                <span class="brain-about">{m.about}</span>
+            </button>
+        }
+    };
+    view! {
+        <div class="setting">
+            <p class="setting-label">"Brain"</p>
+            <button class="brain-button" class:open=move || open.get() aria-expanded=move || open.get().to_string() on:click=toggle>
+                <span>{shown}</span>
+                <span class="brain-chevron"></span>
+            </button>
+            <Show when=move || open.get() fallback=move || view! { <p class="setting-hint">{hint}</p> }>
+                <div class="brain-menu">
+                    <For each=move || models.get().into_iter().filter(|m| !m.older) key=|m| (m.value.clone(), m.name.clone(), m.about.clone()) children=row />
+                    <Show when=has_older>
+                        <button class="brain-more" class:open=move || older.get() on:click=move |_| older.update(|o| *o = !*o)>
+                            {move || if older.get() { "Hide older versions" } else { "Show older versions" }}
+                            <span class="brain-chevron"></span>
+                        </button>
+                        <Show when=move || older.get()>
+                            <For each=move || models.get().into_iter().filter(|m| m.older) key=|m| (m.value.clone(), m.name.clone()) children=row />
+                        </Show>
+                    </Show>
+                </div>
+            </Show>
+        </div>
+    }
+}
+
 #[component]
 pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoView {
     let nav = use_context::<Nav>().expect("Nav");
@@ -225,6 +294,25 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
     leptos::task::spawn_local(async move {
         if let Ok(s) = tauri::call::<_, Settings>("settings_get", &()).await {
             settings.set(Some(s));
+        }
+    });
+    // The models on offer: the saved list at once, then a fresh one straight from Claude Code.
+    let models = RwSignal::new(Vec::<Model>::new());
+    leptos::task::spawn_local(async move {
+        if let Ok(list) = tauri::call::<_, Vec<Model>>("models_list", &()).await {
+            models.try_set(list);
+        }
+        if let Ok(list) = tauri::call::<_, Vec<Model>>("models_refresh", &()).await {
+            models.try_set(list);
+            // A version Claude stopped offering was moved to its newest one: show that.
+            if let Ok(s) = tauri::call::<_, Settings>("settings_get", &()).await {
+                settings.try_update(|now| {
+                    if let Some(now) = now {
+                        now.helper_model = s.helper_model;
+                        now.kepler_model = s.kepler_model;
+                    }
+                });
+            }
         }
     });
     let load_studio = move || {
@@ -328,7 +416,7 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                     <div class="settings-card glass">
                         <h2>"Helpers"</h2>
                         <p class="settings-sub">"The crew that builds inside your projects."</p>
-                        <Choice label="Brain" options=&MODELS value=field(|s| s.helper_model.clone()) on_pick=pick(|s, v| s.helper_model = v) />
+                        <Brain models=models value=field(|s| s.helper_model.clone()) on_pick=pick(|s, v| s.helper_model = v) />
                         <Choice label="Effort" options=&EFFORTS value=field(|s| s.helper_effort.clone()) on_pick=pick(|s, v| s.helper_effort = v) />
                         <Choice
                             label="Condense chat history at (tokens)"
@@ -354,7 +442,7 @@ pub fn SettingsPage(profile: Profile, on_sign_out: Callback<()>) -> impl IntoVie
                     <div class="settings-card glass">
                         <h2>"Kepler"</h2>
                         <p class="settings-sub">"Your guide on the Dashboard Manager, who plans and sets up projects."</p>
-                        <Choice label="Brain" options=&MODELS value=field(|s| s.kepler_model.clone()) on_pick=pick(|s, v| s.kepler_model = v) />
+                        <Brain models=models value=field(|s| s.kepler_model.clone()) on_pick=pick(|s, v| s.kepler_model = v) />
                         <Choice label="Effort" options=&EFFORTS value=field(|s| s.kepler_effort.clone()) on_pick=pick(|s, v| s.kepler_effort = v) />
                         <div class="setting">
                             <p class="setting-label">"Your Claude add-ons"</p>

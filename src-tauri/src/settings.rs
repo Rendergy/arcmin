@@ -16,7 +16,8 @@ use crate::projects::Trust;
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// Claude model for helpers: "default" (Claude Code's own choice), "opus", "sonnet", "haiku" or "fable".
+    /// Claude model for helpers: "default" (Claude Code's own choice), a family that follows its newest
+    /// version ("opus"), or one exact version ("claude-opus-5-5"). The choices come from `models`.
     pub helper_model: String,
     /// How hard helpers think: "default", "low", "medium", "high", "xhigh" or "max".
     pub helper_effort: String,
@@ -41,7 +42,7 @@ pub struct Settings {
     pub fresh_planets: bool,
     /// How helpers talk while they work: Claude Code's output style ("default", "Explanatory" or "Learning").
     pub output_style: String,
-    /// Fast mode: quicker answers on Opus, using the user's limits faster.
+    /// Fast mode: quicker answers on the models that have it, using the user's limits faster.
     pub fast: bool,
     /// Notes Kepler and every helper read, like Claude's memory file.
     pub notes: String,
@@ -60,9 +61,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            helper_model: "default".into(),
+            // The newest Opus, whichever version that is.
+            helper_model: "opus".into(),
             helper_effort: "default".into(),
-            kepler_model: "default".into(),
+            kepler_model: "opus".into(),
             kepler_effort: "default".into(),
             default_trust: Trust::Auto,
             kepler_trust: Trust::Auto,
@@ -84,20 +86,19 @@ impl Default for Settings {
     }
 }
 
-const MODELS: [&str; 5] = ["default", "opus", "sonnet", "haiku", "fable"];
 const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
 const STYLES: [&str; 3] = ["default", "Explanatory", "Learning"];
 const COMPACT: [(&str, &str); 5] = [("200k", "200000"), ("400k", "400000"), ("600k", "600000"), ("800k", "800000"), ("auto", "")];
 
 impl Settings {
     fn clean(mut self) -> Self {
-        for (value, allowed) in [
-            (&mut self.helper_model, &MODELS[..]),
-            (&mut self.kepler_model, &MODELS[..]),
-            (&mut self.helper_effort, &EFFORTS[..]),
-            (&mut self.kepler_effort, &EFFORTS[..]),
-        ] {
-            if !allowed.contains(&value.as_str()) {
+        for value in [&mut self.helper_model, &mut self.kepler_model] {
+            if !crate::models::looks_valid(value) {
+                *value = "default".into();
+            }
+        }
+        for value in [&mut self.helper_effort, &mut self.kepler_effort] {
+            if !EFFORTS.contains(&value.as_str()) {
                 *value = "default".into();
             }
         }

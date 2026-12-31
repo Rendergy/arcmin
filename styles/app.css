@@ -3638,6 +3638,122 @@ button.gallery-item:hover {
   animation: fade 0.4s ease both;
 }
 
+.brain-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 16px;
+  border-radius: 14px;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: all 0.3s var(--ease);
+}
+
+.brain-button:hover,
+.brain-button.open {
+  border-color: rgba(45, 226, 192, 0.55);
+}
+
+.brain-chevron {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: -4px 4px 0;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+  opacity: 0.7;
+  transition: transform 0.3s var(--ease), margin 0.3s var(--ease);
+}
+
+.open > .brain-chevron {
+  margin-top: 4px;
+  transform: rotate(225deg);
+}
+
+.brain-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  animation: fade 0.3s ease both;
+}
+
+.brain-row {
+  background: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  text-align: left;
+  color: var(--ink-soft);
+  border: 1px solid transparent;
+  transition: all 0.25s var(--ease);
+}
+
+.brain-row:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.brain-row.active {
+  color: var(--ink);
+  background: rgba(45, 226, 192, 0.12);
+  border-color: rgba(45, 226, 192, 0.5);
+}
+
+.brain-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.brain-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #06121a;
+  background: linear-gradient(135deg, var(--teal), var(--green));
+}
+
+.brain-about {
+  font-size: 13px;
+  color: var(--ink-faint);
+}
+
+.brain-more {
+  background: none;
+  border: 1px solid transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  color: var(--ink-faint);
+  transition: all 0.25s var(--ease);
+}
+
+.brain-more:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.06);
+}
+
 .setting-path {
   margin: 0;
   padding: 8px 12px;

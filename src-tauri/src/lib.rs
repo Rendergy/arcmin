@@ -1,6 +1,7 @@
 mod helpers;
 mod images;
 mod kepler;
+mod models;
 mod drawing;
 mod mockups;
 mod painter;
@@ -374,6 +375,19 @@ fn settings_view(app: &AppHandle, settings: Settings) -> SettingsView {
     SettingsView { settings, projects_folder_shown: shown }
 }
 
+/// The Claude models to offer: the last list Claude Code gave.
+#[tauri::command]
+fn models_list(app: AppHandle) -> Vec<models::Model> {
+    models::list(&app)
+}
+
+/// Ask Claude Code for its models now.
+#[tauri::command]
+async fn models_refresh(app: AppHandle) -> Vec<models::Model> {
+    let fallback = app.clone();
+    tauri::async_runtime::spawn_blocking(move || models::refresh(&app)).await.unwrap_or_else(|_| models::list(&fallback))
+}
+
 #[tauri::command]
 fn settings_get(app: AppHandle) -> SettingsView {
     settings_view(&app, settings::get(&app))
@@ -613,6 +627,8 @@ pub fn run() {
             system_get,
             suggestion_answer,
             suggestions_offer,
+            models_list,
+            models_refresh,
             settings_get,
             settings_set,
             settings_pick_projects_folder,
@@ -646,6 +662,7 @@ pub fn run() {
         .setup(|app| {
             kepler::mark_run();
             kepler::watch_usage(app.handle().clone());
+            models::watch(app.handle().clone());
             Ok(())
         })
         .run(tauri::generate_context!())
